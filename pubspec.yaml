@@ -1,0 +1,40 @@
+name: app_picgo
+description: "픽고 PicGo - 사진 한 장으로, 입고부터 재고까지"
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.8.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  provider: ^6.1.2
+  shared_preferences: ^2.3.0   # 데이터 저장 (persist 대체)
+  flutter_svg: ^2.0.10
+  cupertino_icons: ^1.0.8
+  camera: ^0.12.0              # 앱 안 실시간 카메라
+  google_mlkit_text_recognition: ^0.16.0  # 실시간 글자 인식 (한글)
+  google_mlkit_barcode_scanning: 0.16.0  # 바코드 인식 (0.16.1부터는 글자 인식 0.16.0과 버전이 안 맞음)
+  path_provider: ^2.1.4        # 사진 저장 폴더
+  firebase_core: ^5.1.0        # Firebase 연결
+  firebase_auth: ^7.0.1        # 회원가입·로그인
+  cloud_firestore: ^7.1.0      # 회원 정보 DB
+  firebase_ai: ^5.1.0          # AI 비서: Gemini (Firebase AI Logic · Gemini Developer API, 키는 앱에 넣지 않음)
+  file_selector: ^1.1.0        # 사진 파일 고르기 (명세표·실물 사진 불러오기)
+  flutter_local_notifications: ^23.0.4  # 재고 부족 상단 알림
+  url_launcher: ^6.3.3         # 재입고 요청 문자 앱 열기
+  image_picker: ^1.1.2         # 프로필 사진 (갤러리에서 고르기)
+  geolocator: ^14.0.2          # 홈 상단 기온: 휴대폰 현재 위치
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/images/
+    - assets/samples/

@@ -1,0 +1,505 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+import '../models/barcode.dart';
+import '../models/business.dart';
+import '../models/item.dart';
+
+/// 매장 설정 데이터 묶음 (거래처, 품목, 메뉴·레시피·POS 상품명, 자주 쓰는 메뉴)
+class StoreData {
+  const StoreData({
+    required this.items,
+    required this.suppliers,
+    required this.menus,
+    required this.favorites,
+    this.barcodes = const [],
+    this.optionRules = const {},
+    this.processedOrders = const {},
+    this.deliveryPackItemId = '',
+    this.deliveryPackBasis = 'menu',
+    this.expected = const [],
+    this.dailySummary = const {},
+  });
+  /// 재고 대시보드 그래프용 지난 날짜 금액 요약(만원): 'yyyymmdd' → [입고, 판매, 폐기, 파손·추가소모] (시연 데이터)
+  final Map<String, List<double>> dailySummary;
+  /// 입고 예정 명세표 (아직 입고 처리 전)
+  final List<ExpectedDelivery> expected;
+  /// 배달 1건마다 차감할 포장 용기 품목ID ('' = 차감 안 함)
+  final String deliveryPackItemId;
+
+  /// 'menu' = 배달 메뉴 1개당 1개, 'order' = 배달 주문 1건당 1개
+  final String deliveryPackBasis;
+  final Map<String, String> optionRules; // 옵션명 → 차감하지 않을 품목ID
+  final Set<String> processedOrders; // 이미 재고에 반영한 '주문기준일자|주문번호'
+  final List<Item> items;
+  final List<ItemBarcode> barcodes;
+  final List<Supplier> suppliers;
+  final List<SaleMenu> menus;
+  final List<String> favorites;
+}
+
+/// 로그인한 회원의 매장 데이터를 Firestore에 저장·불러오기.
+///
+/// 위치 (ERD v0.6 기준, 모든 데이터는 회원ID 아래에 묶임)
+///   users/{회원ID}/거래처/{거래처ID}
+///   users/{회원ID}/품목/{품목ID}      ← 현재재고도 함께 저장 (ERD '재고' 테이블은 다음 단계에서 분리)
+///   users/{회원ID}/메뉴/{메뉴ID}      ← POS상품명, 레시피(재료 목록) 포함
+///   users/{회원ID}/바코드/{바코드번호} ← 품목ID, 거래처ID, 포장수량 (바코드 번호로 바로 찾기)
+///   users/{회원ID}/옵션규칙/{옵션명}  ← 제외품목ID ("양파 빼기" → 양파는 차감하지 않음)
+///   users/{회원ID}/주문/{주문ID}      ← 웹 POS 주문 (상태: 접수 → 처리됨 / 재고부족)
+///   users/{회원ID} 문서의 '자주쓰는메뉴', '처리된주문' 필드
+class StoreRepository {
+  StoreRepository(this.uid);
+  final String uid;
+
+  FirebaseFirestore get _db => FirebaseFirestore.instance;
+  DocumentReference<Map<String, dynamic>> get _user => _db.collection('users').doc(uid);
+  CollectionReference<Map<String, dynamic>> get _suppliers => _user.collection('거래처');
+  CollectionReference<Map<String, dynamic>> get _items => _user.collection('품목');
+  CollectionReference<Map<String, dynamic>> get _menus => _user.collection('메뉴');
+  CollectionReference<Map<String, dynamic>> get _barcodes => _user.collection('바코드');
+  CollectionReference<Map<String, dynamic>> get _optionRules => _user.collection('옵션규칙');
+  CollectionReference<Map<String, dynamic>> get _history => _user.collection('재고이력');
+  CollectionReference<Map<String, dynamic>> get _intakes => _user.collection('입고기록');
+  CollectionReference<Map<String, dynamic>> get _restocks => _user.collection('재입고요청');
+  CollectionReference<Map<String, dynamic>> get _settles => _user.collection('마감이력'); // 예전 토스 마감 기록 (초기화 때 지우기만)
+  CollectionReference<Map<String, dynamic>> get _orders => _user.collection('주문');
+
+  /// 옵션명을 문서 이름으로 쓸 수 있게 ('/' 는 문서 경로 구분자라 바꿈)
+  static String _optionDocId(String name) => name.replaceAll('/', '∕');
+
+  /// 불러오기. 처음 로그인한 회원이면 [defaults](예시 데이터)를 저장하고 그대로 돌려준다.
+  Future<StoreData> loadOrSeed(StoreData defaults) async {
+    final results = await Future.wait([_user.get(), _suppliers.get(), _items.get(), _menus.get(), _barcodes.get(), _optionRules.get()]);
+    final userDoc = results[0] as DocumentSnapshot<Map<String, dynamic>>;
+    final seeded = userDoc.data()?['매장데이터생성'] == true;
+    if (!seeded) {
+      await replaceAll(defaults);
+      return defaults;
+    }
+    final favorites = (userDoc.data()?['자주쓰는메뉴'] as List?)?.cast<String>();
+    var barcodes = [for (final d in (results[4] as QuerySnapshot<Map<String, dynamic>>).docs) _barcodeFrom(d)];
+    // 바코드 기능 이전에 가입한 회원: 시연용 기본 바코드를 한 번만 넣어 준다
+    if (userDoc.data()?['바코드기본생성'] != true) {
+      final batch = _db.batch();
+      final have = {for (final b in barcodes) b.code};
+      final add = defaults.barcodes.where((b) => !have.contains(b.code)).toList();
+      for (final b in add) {
+        batch.set(_barcodes.doc(b.code), _barcodeTo(b));
+      }
+      batch.set(_user, {'바코드기본생성': true}, SetOptions(merge: true));
+      await batch.commit();
+      barcodes = [...barcodes, ...add];
+    }
+    var optionRules = {
+      for (final d in (results[5] as QuerySnapshot<Map<String, dynamic>>).docs)
+        ((d.data()['옵션명'] ?? d.id) as String): (d.data()['제외품목ID'] ?? '') as String,
+    };
+    if (userDoc.data()?['옵션규칙기본생성'] != true) {
+      final batch = _db.batch();
+      final add = {for (final e in defaults.optionRules.entries) if (!optionRules.containsKey(e.key)) e.key: e.value};
+      add.forEach((name, itemId) => batch.set(_optionRules.doc(_optionDocId(name)), {'옵션명': name, '제외품목ID': itemId}));
+      batch.set(_user, {'옵션규칙기본생성': true}, SetOptions(merge: true));
+      await batch.commit();
+      optionRules = {...optionRules, ...add};
+    }
+    final processed = ((userDoc.data()?['처리된주문'] as List?) ?? const []).whereType<String>().toSet();
+    return StoreData(
+      optionRules: optionRules,
+      processedOrders: processed,
+      barcodes: barcodes,
+      suppliers: [for (final d in (results[1] as QuerySnapshot<Map<String, dynamic>>).docs) _supplierFrom(d)],
+      items: [for (final d in (results[2] as QuerySnapshot<Map<String, dynamic>>).docs) _itemFrom(d)],
+      menus: [for (final d in (results[3] as QuerySnapshot<Map<String, dynamic>>).docs) _menuFrom(d)],
+      favorites: favorites ?? defaults.favorites,
+      // 예전 회원: 설정이 없으면 'container' 품목이 있을 때만 그 품목을 배달 용기로
+      deliveryPackItemId: (userDoc.data()?['배달용기품목ID'] as String?) ??
+          ((results[2] as QuerySnapshot<Map<String, dynamic>>).docs.any((d) => d.id == 'container') ? 'container' : ''),
+      deliveryPackBasis: (userDoc.data()?['배달용기기준'] as String?) ?? 'menu',
+      expected: [
+        for (final m in (userDoc.data()?['입고예정'] as List?) ?? const [])
+          if (ExpectedDelivery.fromMap(m) case final e?) e,
+      ],
+      dailySummary: {
+        for (final MapEntry(:key, :value) in ((userDoc.data()?['대시보드일별금액'] as Map?) ?? const {}).entries)
+          if (value is List && value.length == 4) '$key': [for (final v in value) v is num ? v.toDouble() : 0.0],
+      },
+    );
+  }
+
+  /// 기록 컬렉션(재고이력·입고기록·재입고요청·마감이력) 모두 지우기 — 문서가 많을 수 있어 400개씩 나눠 지움
+  Future<void> clearRecords() async {
+    for (final col in [_history, _intakes, _restocks, _settles]) {
+      final docs = (await col.get()).docs;
+      for (var i = 0; i < docs.length; i += 400) {
+        final batch = _db.batch();
+        for (final d in docs.skip(i).take(400)) {
+          batch.delete(d.reference);
+        }
+        await batch.commit();
+      }
+    }
+  }
+
+  /// 전체 덮어쓰기 (처음 생성, 데이터 초기화). 재고이력·입고기록도 비움
+  Future<void> replaceAll(StoreData data) async {
+    await clearRecords();
+    final old = await Future.wait([_suppliers.get(), _items.get(), _menus.get(), _barcodes.get(), _optionRules.get()]);
+    final batch = _db.batch();
+    for (final snap in old) {
+      for (final d in snap.docs) {
+        batch.delete(d.reference);
+      }
+    }
+    for (final s in data.suppliers) {
+      batch.set(_suppliers.doc(s.id), _supplierTo(s));
+    }
+    for (final x in data.items) {
+      batch.set(_items.doc(x.id), _itemTo(x));
+    }
+    for (final m in data.menus) {
+      batch.set(_menus.doc(m.id), _menuTo(m));
+    }
+    for (final b in data.barcodes) {
+      batch.set(_barcodes.doc(b.code), _barcodeTo(b));
+    }
+    data.optionRules.forEach((name, itemId) => batch.set(_optionRules.doc(_optionDocId(name)), {'옵션명': name, '제외품목ID': itemId}));
+    batch.set(
+      _user,
+      {
+        '매장데이터생성': true,
+        '바코드기본생성': true,
+        '옵션규칙기본생성': true,
+        '자주쓰는메뉴': data.favorites,
+        '처리된주문': data.processedOrders.toList(),
+        '배달용기품목ID': data.deliveryPackItemId,
+        '배달용기기준': data.deliveryPackBasis,
+        '입고예정': [for (final e in data.expected) e.toMap()],
+      },
+      SetOptions(merge: true),
+    );
+    // 날짜 요약은 통째로 바꿈 (merge로 쓰면 예전 날짜가 남음)
+    batch.update(_user, {'대시보드일별금액': data.dailySummary});
+    await batch.commit();
+  }
+
+  /// 재고 대시보드 날짜 요약 저장 (회원 문서의 '대시보드일별금액', 통째로 바꿈)
+  Future<void> saveDailySummary(Map<String, List<double>> map) => _user.update({'대시보드일별금액': map});
+
+  Future<void> upsertSuppliers(Iterable<Supplier> list) async {
+    final batch = _db.batch();
+    for (final s in list) {
+      batch.set(_suppliers.doc(s.id), _supplierTo(s));
+    }
+    await batch.commit();
+  }
+
+  Future<void> deleteSupplier(String id) => _suppliers.doc(id).delete();
+
+  Future<void> upsertItems(Iterable<Item> list) async {
+    final batch = _db.batch();
+    for (final x in list) {
+      batch.set(_items.doc(x.id), _itemTo(x));
+    }
+    await batch.commit();
+  }
+
+  Future<void> deleteItem(String id) => _items.doc(id).delete();
+
+  Future<void> deleteItems(Iterable<String> ids) async {
+    final batch = _db.batch();
+    for (final id in ids) {
+      batch.delete(_items.doc(id));
+    }
+    await batch.commit();
+  }
+
+  Future<void> upsertMenus(Iterable<SaleMenu> list) async {
+    final batch = _db.batch();
+    for (final m in list) {
+      batch.set(_menus.doc(m.id), _menuTo(m));
+    }
+    await batch.commit();
+  }
+
+  Future<void> deleteMenu(String id) => _menus.doc(id).delete();
+
+  Future<void> upsertBarcode(ItemBarcode b) => _barcodes.doc(b.code).set(_barcodeTo(b));
+
+  Future<void> deleteBarcodes(Iterable<String> codes) async {
+    final batch = _db.batch();
+    for (final c in codes) {
+      batch.delete(_barcodes.doc(c));
+    }
+    await batch.commit();
+  }
+
+  Future<void> setOptionRule(String option, String itemId) =>
+      _optionRules.doc(_optionDocId(option)).set({'옵션명': option, '제외품목ID': itemId});
+
+  /// 정산 승인한 주문번호를 추가 (같은 엑셀을 다시 올려도 두 번 차감하지 않게)
+  Future<void> addProcessedOrders(Iterable<String> keys) =>
+      _user.set({'처리된주문': FieldValue.arrayUnion(keys.toList())}, SetOptions(merge: true));
+
+  // ---------------- 웹 POS 주문 ----------------
+
+  /// 아직 처리하지 않은('접수') 주문을 실시간으로 (오래된 주문부터)
+  Stream<List<PosOrder>> watchNewOrders() => _orders.where('상태', isEqualTo: '접수').snapshots().map((q) {
+        final list = [for (final d in q.docs) _orderFrom(d)];
+        list.sort((a, b) => a.time.compareTo(b.time));
+        return list;
+      });
+
+  static PosOrder _orderFrom(QueryDocumentSnapshot<Map<String, dynamic>> d) {
+    final m = d.data();
+    return PosOrder(
+      id: d.id,
+      no: (m['주문번호'] ?? d.id).toString(),
+      channel: (m['채널'] ?? '홀') as String,
+      lines: [
+        for (final x in (m['품목'] as List?) ?? const [])
+          if (x is Map)
+            PosOrderLine(
+              menuId: (x['메뉴ID'] ?? '').toString(),
+              menuName: (x['메뉴명'] ?? '').toString(),
+              qty: x['수량'] is num ? (x['수량'] as num).toInt() : 0,
+            ),
+      ],
+      time: (m['주문일시'] as Timestamp?)?.toDate() ?? DateTime.now(),
+    );
+  }
+
+  /// 주문 처리: 아직 '접수'일 때만 재고 차감·재고이력·주문 상태 변경을 한 번에 (휴대폰 두 대가 같은 주문을 두 번 빼지 않게)
+  /// 처리했으면 true, 이미 다른 기기가 처리했으면 false
+  Future<bool> completeOrder(String orderId, {required Map<String, double> deduct, required List<HistoryEntry> history, required List<String> lines}) =>
+      _db.runTransaction((tx) async {
+        final ref = _orders.doc(orderId);
+        final snap = await tx.get(ref);
+        if (snap.data()?['상태'] != '접수') return false;
+        deduct.forEach((itemId, q) => tx.update(_items.doc(itemId), {'현재재고': FieldValue.increment(-q)}));
+        for (final h in history) {
+          tx.set(_history.doc(), _historyTo(h));
+        }
+        tx.update(ref, {'상태': '처리됨', '처리일시': FieldValue.serverTimestamp(), '차감내역': lines});
+        return true;
+      });
+
+  /// 재고 부족 등으로 처리하지 못한 주문 (재고는 그대로)
+  Future<void> rejectOrder(String orderId, String reason) => _db.runTransaction((tx) async {
+        final ref = _orders.doc(orderId);
+        final snap = await tx.get(ref);
+        if (snap.data()?['상태'] != '접수') return;
+        tx.update(ref, {'상태': '재고부족', '처리일시': FieldValue.serverTimestamp(), '메모': reason});
+      });
+
+  // ---------------- 기록 (재고이력 · 입고기록 · 재입고요청) ----------------
+
+  /// 시연 데이터의 지난 기록을 한꺼번에 저장 (400개씩 나눠 저장)
+  Future<void> addRecords({
+    List<HistoryEntry> history = const [],
+    List<IntakeRecord> intakes = const [],
+  }) async {
+    final writes = <(DocumentReference<Map<String, dynamic>>, Map<String, dynamic>)>[
+      for (final h in history) (_history.doc(), _historyTo(h)),
+      for (final r in intakes) (_intakes.doc(), _intakeTo(r)),
+    ];
+    for (var i = 0; i < writes.length; i += 400) {
+      final batch = _db.batch();
+      for (final (ref, data) in writes.skip(i).take(400)) {
+        batch.set(ref, data);
+      }
+      await batch.commit();
+    }
+  }
+
+  Future<void> addHistory(HistoryEntry h) => _history.doc().set(_historyTo(h));
+
+  static Map<String, dynamic> _historyTo(HistoryEntry h) => {
+        '품목ID': h.itemId,
+        '변동수량': h.delta,
+        '변동후재고': h.after,
+        '사유': h.reason,
+        '구분': h.kind,
+        '일시': Timestamp.fromDate(h.time),
+      };
+
+  /// 최근 재고 변동 [limit]건 (최신순)
+  Future<List<HistoryEntry>> loadHistory({int limit = 600}) async {
+    final q = await _history.orderBy('일시', descending: true).limit(limit).get();
+    return [
+      for (final d in q.docs)
+        HistoryEntry(
+          itemId: (d.data()['품목ID'] ?? '') as String,
+          delta: _num(d.data()['변동수량']),
+          after: _num(d.data()['변동후재고']),
+          reason: (d.data()['사유'] ?? '') as String,
+          kind: (d.data()['구분'] ?? '') as String,
+          time: (d.data()['일시'] as Timestamp?)?.toDate() ?? DateTime.now(),
+        ),
+    ];
+  }
+
+  Future<void> addIntake(IntakeRecord r) => _intakes.doc().set(_intakeTo(r));
+
+  static Map<String, dynamic> _intakeTo(IntakeRecord r) => {
+        '명세표번호': r.invoiceNo,
+        '거래처명': r.supplier,
+        '입고일': r.date,
+        '품목수': r.lineCount,
+        '불일치수': r.mismatchCount,
+        '불일치내용': r.shortages,
+        '처리시간초': r.seconds,
+        '덤품목': r.freeItems,
+        '명세표지문': r.fingerprint,
+        '승인일시': Timestamp.fromDate(r.time),
+      };
+
+  Future<List<IntakeRecord>> loadIntakes({int limit = 100}) async {
+    final q = await _intakes.orderBy('승인일시', descending: true).limit(limit).get();
+    return [
+      for (final d in q.docs)
+        IntakeRecord(
+          invoiceNo: (d.data()['명세표번호'] ?? '') as String,
+          supplier: (d.data()['거래처명'] ?? '') as String,
+          date: (d.data()['입고일'] ?? '') as String,
+          lineCount: _num(d.data()['품목수']).toInt(),
+          mismatchCount: _num(d.data()['불일치수']).toInt(),
+          shortages: ((d.data()['불일치내용'] as List?) ?? const []).whereType<String>().toList(),
+          seconds: _num(d.data()['처리시간초']).toInt(),
+          freeItems: ((d.data()['덤품목'] as List?) ?? const []).whereType<String>().toList(),
+          fingerprint: (d.data()['명세표지문'] ?? '') as String,
+          time: (d.data()['승인일시'] as Timestamp?)?.toDate() ?? DateTime.now(),
+        ),
+    ];
+  }
+
+  Future<void> addRestock(RestockRequest r) => _restocks.doc().set({
+        '거래처명': r.supplier,
+        '전화번호': r.phone,
+        '요청품목': r.lines,
+        '문자내용': r.message,
+        '요청일시': Timestamp.fromDate(r.time),
+      });
+
+  /// 입고 예정 명세표 저장 (회원 문서의 '입고예정')
+  Future<void> saveExpected(List<ExpectedDelivery> list) =>
+      _user.set({'입고예정': [for (final e in list) e.toMap()]}, SetOptions(merge: true));
+
+  /// 배달 포장 용기 설정 저장
+  Future<void> saveDeliveryPack(String itemId, String basis) =>
+      _user.set({'배달용기품목ID': itemId, '배달용기기준': basis}, SetOptions(merge: true));
+
+  Future<void> saveFavorites(List<String> favorites) =>
+      _user.set({'자주쓰는메뉴': favorites}, SetOptions(merge: true));
+
+  // ---------------- 앱 모델 ↔ Firestore 문서 (필드 이름은 ERD 컬럼명 기준) ----------------
+
+  static Map<String, dynamic> _supplierTo(Supplier s) => {
+        '거래처ID': s.id,
+        '거래처명': s.name,
+        '전화번호': s.phone,
+        '사업분류': s.businessType,
+        '사업자등록번호': s.bizNumber,
+      };
+
+  static Supplier _supplierFrom(QueryDocumentSnapshot<Map<String, dynamic>> d) {
+    final m = d.data();
+    return Supplier(
+      id: d.id,
+      name: (m['거래처명'] ?? '') as String,
+      phone: (m['전화번호'] ?? '') as String,
+      businessType: (m['사업분류'] ?? '') as String,
+      bizNumber: (m['사업자등록번호'] ?? '') as String,
+    );
+  }
+
+  static Map<String, dynamic> _itemTo(Item x) => {
+        '품목ID': x.id,
+        '품목명': x.name,
+        '아이콘': x.icon,
+        '기본단위': x.unit,
+        '현재재고': x.qty,
+        '안전재고': x.safe,
+        '보관구분': x.storage,
+        '최근입고일': x.lastReceived,
+        '개당무게g': x.unitWeightG,
+        '환산출처': x.weightSource,
+        '정보확인필요': x.needsReview,
+        '규격': x.description,
+        '분류': x.category,
+        '단가원': x.unitCost,
+        '이전단가원': x.prevCost,
+        '단가변경일': x.costChangedAt,
+      };
+
+  static double _num(Object? v, [double fallback = 0]) => v is num ? v.toDouble() : fallback;
+
+  static Item _itemFrom(QueryDocumentSnapshot<Map<String, dynamic>> d) {
+    final m = d.data();
+    return Item(
+      id: d.id,
+      name: (m['품목명'] ?? '') as String,
+      icon: (m['아이콘'] ?? '📦') as String,
+      unit: (m['기본단위'] ?? '개') as String,
+      qty: _num(m['현재재고']),
+      safe: _num(m['안전재고']),
+      storage: (m['보관구분'] ?? '상온') as String,
+      lastReceived: (m['최근입고일'] ?? '') as String,
+      unitWeightG: m['개당무게g'] is num ? (m['개당무게g'] as num).toDouble() : null,
+      description: (m['규격'] ?? '') as String,
+      category: (m['분류'] ?? '') as String,
+      weightSource: (m['환산출처'] ?? '') as String,
+      needsReview: m['정보확인필요'] == true,
+      unitCost: m['단가원'] is num ? (m['단가원'] as num).toDouble() : null,
+      prevCost: m['이전단가원'] is num ? (m['이전단가원'] as num).toDouble() : null,
+      costChangedAt: (m['단가변경일'] ?? '') as String,
+    );
+  }
+
+  static Map<String, dynamic> _barcodeTo(ItemBarcode b) => {
+        '바코드': b.code,
+        '품목ID': b.itemId,
+        '거래처ID': b.supplierId,
+        '포장수량': b.packQty,
+      };
+
+  static ItemBarcode _barcodeFrom(QueryDocumentSnapshot<Map<String, dynamic>> d) {
+    final m = d.data();
+    return ItemBarcode(
+      code: d.id,
+      itemId: (m['품목ID'] ?? '') as String,
+      supplierId: (m['거래처ID'] ?? '') as String,
+      packQty: _num(m['포장수량'], 1),
+    );
+  }
+
+  static Map<String, dynamic> _menuTo(SaleMenu m) => {
+        '메뉴ID': m.id,
+        '메뉴명': m.name,
+        'POS상품명': m.posAlias,
+        '판매가': m.price,
+        // ERD '레시피' 테이블(메뉴ID × 품목ID)을 메뉴 문서 안의 목록으로 저장
+        '레시피': [
+          for (final r in m.recipe) {'레시피ID': r.id, '품목ID': r.itemId, '사용량': r.qty, '단위': r.unit},
+        ],
+      };
+
+  static SaleMenu _menuFrom(QueryDocumentSnapshot<Map<String, dynamic>> d) {
+    final m = d.data();
+    final rows = (m['레시피'] as List?) ?? const [];
+    return SaleMenu(
+      id: d.id,
+      name: (m['메뉴명'] ?? '') as String,
+      posAlias: (m['POS상품명'] ?? '') as String,
+      price: m['판매가'] is num ? (m['판매가'] as num).round() : null,
+      recipe: [
+        for (final r in rows.whereType<Map>())
+          RecipeRow(
+            id: (r['레시피ID'] ?? '') as String,
+            itemId: (r['품목ID'] ?? '') as String,
+            qty: _num(r['사용량']),
+            unit: (r['단위'] ?? '개') as String,
+          ),
+      ],
+    );
+  }
+}

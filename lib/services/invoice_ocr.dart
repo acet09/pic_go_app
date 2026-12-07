@@ -1,0 +1,535 @@
+import 'dart:ui' show Rect;
+
+import 'package:flutter/foundation.dart' show debugPrint, kDebugMode;
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+
+/// 명세표에서 찾은 품목 한 줄
+class OcrItem {
+  OcrItem({required this.name, required this.qty, this.spec = '', this.unit = '', this.price, this.amount});
+  final String name; // 명세표에 적힌 품목명
+  final int? qty; // 수량 (못 읽으면 null)
+  final String spec; // 규격 (예: 15kg, 100g, 1,000ml)
+  final String unit; // 명세표 단위 (예: 병, 망, 팩)
+  final int? price; // 단가 (못 읽으면 null)
+  final int? amount; // 금액 (못 읽으면 null)
+
+  /// 덤·서비스 (0원): 단가나 금액이 0이거나, 품목명에 덤·서비스·증정·무상이 들어감
+  bool get isFree => price == 0 || amount == 0 || RegExp(r'덤|서비스|증정|무상|무료').hasMatch(name);
+
+  /// 규격을 앱 기본단위로: "15kg" → (g, 15000), "1,000ml" → (ml, 1000), "1L" → (ml, 1000), 없으면 (개, 1)
+  ({String unit, double perPack}) get baseUnit {
+    final m = RegExp(r'([\d,.]+)\s*(kg|g|ml|l)', caseSensitive: false).firstMatch(spec.replaceAll(' ', ''));
+    if (m == null) {
+      // "30구", "30개", "10개입" → 1단위에 개 몇 개. 규격 없이 단위가 '판'이면 달걀 한 판 = 30개
+      final c = RegExp(r'([\d,]+)\s*(구|개입|개|입)').firstMatch(spec.replaceAll(' ', ''));
+      if (c != null) return (unit: '개', perPack: double.tryParse(c.group(1)!.replaceAll(',', '')) ?? 1);
+      if (unit == '판') return (unit: '개', perPack: 30);
+      return (unit: '개', perPack: 1);
+    }
+    final n = double.tryParse(m.group(1)!.replaceAll(',', '')) ?? 1;
+    return switch (m.group(2)!.toLowerCase()) {
+      'kg' => (unit: 'g', perPack: n * 1000),
+      'g' => (unit: 'g', perPack: n),
+      'l' => (unit: 'ml', perPack: n * 1000),
+      _ => (unit: 'ml', perPack: n),
+    };
+  }
+}
+
+/// 규격 칸이 없는 명세표("품목 및 규격" 한 칸)용: 품목명 끝의 규격을 꺼냄 ("바질 100g" → "100g", "달걀(특란) 30구" → "30구")
+String specFromName(String name) {
+  final m = RegExp(r'([\d,.]+\s*(?:kg|g|ml|l|L|구|개입))\s*$', caseSensitive: false).firstMatch(name.trim());
+  return m == null ? '' : m.group(1)!.replaceAll(' ', '');
+}
+
+/// 명세표 단위 + 규격 → (기본단위, 1단위에 기본단위 몇)
+({String unit, double perPack}) baseUnitOf(String unit, String spec) {
+  switch (unit.toLowerCase()) {
+    case 'kg':
+      return (unit: 'g', perPack: 1000);
+    case 'g':
+      return (unit: 'g', perPack: 1);
+    case 'l':
+      return (unit: 'ml', perPack: 1000);
+    case 'ml':
+      return (unit: 'ml', perPack: 1);
+  }
+  return OcrItem(name: '', qty: null, spec: spec, unit: unit).baseUnit;
+}
+
+/// 거래명세표 사진을 읽은 결과
+class InvoiceOcrResult {
+  InvoiceOcrResult({required this.lineCount, this.supplier, this.supplierBiz, this.recipient, this.date, this.number, required this.items, required this.rawText});
+  final int lineCount;
+  final String? supplier; // 공급자 상호
+  final String? supplierBiz; // 공급자 등록번호 (000-00-00000)
+  final String? recipient; // 공급받는자 상호 ("○○ 귀하")
+  final String? date; // yyyy-MM-dd
+  final String? number; // 명세표 번호
+  final List<OcrItem> items;
+  final String rawText;
+
+  /// 품목만 바꾼 결과 (AI가 다시 읽은 품목으로 교체할 때)
+  InvoiceOcrResult withItems(List<OcrItem> list) => InvoiceOcrResult(
+        lineCount: lineCount,
+        supplier: supplier,
+        supplierBiz: supplierBiz,
+        recipient: recipient,
+        date: date,
+        number: number,
+        items: list,
+        rawText: rawText,
+      );
+}
+
+/// AI(Gemini)가 돌려준 "품목명 | 규격 | 단위 | 수량 | 단가" 줄들을 품목으로 (손글씨 명세표용)
+List<OcrItem> parseAiInvoiceLines(String text) {
+  final out = <OcrItem>[];
+  for (final raw in text.split('\n')) {
+    final line = raw.replaceAll(RegExp(r'^[\s\-*•\d.)]+(?=[가-힣A-Za-z])'), '').trim();
+    if (!line.contains('|')) continue;
+    final c = line.split('|').map((e) => e.trim()).toList();
+    if (c.isEmpty || !RegExp(r'[가-힣A-Za-z]{2,}').hasMatch(c[0]) || c[0].contains('품목')) continue;
+    int? numOf(int i) => i < c.length ? int.tryParse(c[i].replaceAll(RegExp(r'[^0-9]'), '')) : null;
+    final qty = numOf(3);
+    out.add(OcrItem(
+      name: c[0],
+      spec: c.length > 1 && c[1] != '-' ? c[1] : '',
+      unit: c.length > 2 && c[2] != '-' ? c[2] : '',
+      qty: qty != null && qty <= 100000 ? qty : null,
+      price: c.length > 4 && c[4].replaceAll(RegExp(r'[^0-9]'), '').isNotEmpty ? numOf(4) : null,
+    ));
+    if (out.length >= 40) break;
+  }
+  return out;
+}
+
+class _Line {
+  _Line(this.text, this.box);
+  final String text;
+  final Rect box;
+  String get compact => text.replaceAll(RegExp(r'\s+'), '');
+  double get cy => box.center.dy;
+  double get cx => box.center.dx;
+}
+
+/// 사진 파일 → ML Kit 한글 글자 인식 → 거래명세표 칸 찾기 (기기 안에서 처리, 인터넷 불필요)
+///
+/// [knownNames] 앱에 등록된 품목명. 이 이름이 들어간 줄을 품목 줄로 본다.
+Future<InvoiceOcrResult> readInvoice(String imagePath, List<String> knownNames) async {
+  final recognizer = TextRecognizer(script: TextRecognitionScript.korean);
+  try {
+    final result = await recognizer.processImage(InputImage.fromFilePath(imagePath));
+    final lines = <_Line>[
+      for (final b in result.blocks)
+        for (final l in b.lines) _Line(l.text.trim(), l.boundingBox),
+    ]..removeWhere((l) => l.text.isEmpty);
+    // 낱말 단위 (선 없는 표에서는 ML Kit가 옆 칸까지 한 줄로 묶음: "개 20 1,500 30,000" → 낱말마다 위치로 칸을 찾음)
+    final words = <_Line>[
+      for (final b in result.blocks)
+        for (final l in b.lines)
+          for (final e in l.elements) _Line(e.text.trim(), e.boundingBox),
+    ]..removeWhere((w) => w.text.isEmpty);
+    if (kDebugMode) {
+      // 인식이 틀릴 때 원인 확인용: 글자 덩어리와 위치 (실행 콘솔에 'OCR줄'로 나옴)
+      for (final l in lines) {
+        debugPrint('OCR줄 x${l.box.left.round()}-${l.box.right.round()} y${l.cy.round()}: ${l.text}');
+      }
+    }
+    return _parse(lines, result.text, knownNames, words: words);
+  } finally {
+    await recognizer.close();
+  }
+}
+
+InvoiceOcrResult _parse(List<_Line> lines, String rawText, List<String> knownNames, {List<_Line> words = const []}) {
+  final all = rawText.replaceAll('\n', ' ');
+
+  // 거래일자: "2026년 11월 13일", "2026-11-13", "2026.11.13", "26.11.13", "11월 13일"(올해)
+  String? date;
+  String two(String v) => v.padLeft(2, '0');
+  bool okMd(String m, String d) {
+    final mm = int.tryParse(m) ?? 0, dd = int.tryParse(d) ?? 0;
+    return mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31;
+  }
+  for (final re in [
+    RegExp(r'(20\d{2})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일'),
+    RegExp(r'(20\d{2})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})'),
+    RegExp(r'(?<![\d-])(\d{2})\s*[./]\s*(\d{1,2})\s*[./]\s*(\d{1,2})(?![\d-])'),
+  ]) {
+    for (final m in re.allMatches(all)) {
+      if (!okMd(m.group(2)!, m.group(3)!)) continue;
+      final y = m.group(1)!.length == 2 ? '20${m.group(1)}' : m.group(1)!;
+      date = '$y-${two(m.group(2)!)}-${two(m.group(3)!)}';
+      break;
+    }
+    if (date != null) break;
+  }
+  if (date == null) {
+    final m = RegExp(r'(\d{1,2})\s*월\s*(\d{1,2})\s*일').firstMatch(all);
+    if (m != null && okMd(m.group(1)!, m.group(2)!)) date = '${DateTime.now().year}-${two(m.group(1)!)}-${two(m.group(2)!)}';
+  }
+
+  // 명세표 번호: "No. 2026-1113-01", "명세서번호: 1234", "전표번호 A-12" (등록번호·전화번호는 제외)
+  String? no;
+  for (final m in RegExp(r'(No\.?|NO\.?|번\s*호)\s*[:：]?\s*([0-9A-Za-z][0-9A-Za-z\-]{2,})').allMatches(all)) {
+    final before = all.substring(m.start < 5 ? 0 : m.start - 5, m.start).replaceAll(' ', '');
+    if (RegExp(r'등록|사업자|록|전화|팩스|FAX|핸드|휴대|계좌').hasMatch(before)) continue;
+    final v = m.group(2)!;
+    if (RegExp(r'^\d{3}-\d{2}-\d{5}$').hasMatch(v)) continue; // 사업자등록번호
+    no = v;
+    break;
+  }
+
+  // 공급자 상호: '공급자' 칸에 가까운 "상호"(또는 "상호(법인명)") 칸. 오른쪽 글자가 상호
+  final supAnchor = _firstWhere(lines, (l) => l.compact.contains('공급자') && !l.compact.contains('공급받는자'));
+  final recvAnchor = _firstWhere(lines, (l) => l.compact.contains('공급받는자'));
+  double dist(_Line a, _Line b) => (a.cx - b.cx).abs() + (a.cy - b.cy).abs();
+  final labels = lines.where((l) => l.compact.startsWith('상호')).toList();
+  _Line? label;
+  if (labels.isNotEmpty) {
+    if (supAnchor != null) {
+      final mine = labels.where((l) => recvAnchor == null || dist(l, supAnchor) <= dist(l, recvAnchor)).toList()
+        ..sort((a, b) => dist(a, supAnchor).compareTo(dist(b, supAnchor)));
+      label = mine.isNotEmpty ? mine.first : labels.first;
+    } else if (recvAnchor != null) {
+      final notRecv = labels.toList()..sort((a, b) => dist(b, recvAnchor).compareTo(dist(a, recvAnchor)));
+      label = notRecv.first;
+    } else {
+      label = labels.first;
+    }
+  }
+  String clean(String v) => v
+      .replaceAll(RegExp(r'^\s*상\s*호'), '')
+      .replaceAll(RegExp(r'\(?\s*법\s*인\s*명\s*\)?'), '')
+      .replaceAll(RegExp(r'^[\s:：]+'), '')
+      .replaceAll(RegExp(r'\(인\)|성\s*명.*$|대\s*표.*$'), '')
+      .trim();
+  String? supplier;
+  final lab = label;
+  if (lab != null) {
+    final rest = clean(lab.text);
+    if (rest.replaceAll(' ', '').length >= 2) {
+      supplier = rest;
+    } else {
+      final right = _sameRow(lines, lab)
+          .where((l) => l.cx > lab.cx && l != lab && clean(l.text).replaceAll(' ', '').length >= 2)
+          .toList()
+        ..sort((a, b) => a.cx.compareTo(b.cx));
+      if (right.isNotEmpty) supplier = clean(right.first.text);
+    }
+  }
+  supplier ??= _firstWhere(lines, (l) => (l.text.contains('(주)') || l.text.contains('㈜')) && !l.compact.contains('귀하'))?.text;
+  supplier = supplier == null ? null : clean(supplier);
+  if (supplier != null && supplier.isEmpty) supplier = null;
+
+  // 공급자 등록번호(사업자등록번호): 공급자 상호 칸에 가장 가까운 "123-45-67890"
+  final bizRe = RegExp(r'(\d{3})\s*-\s*(\d{2})\s*-\s*(\d{5})');
+  final bizLines = lines.where((l) => bizRe.hasMatch(l.text)).toList();
+  final anchor = lab ?? supAnchor;
+  if (anchor != null) bizLines.sort((a, b) => dist(a, anchor).compareTo(dist(b, anchor)));
+  final bizMatch = bizLines.isNotEmpty ? bizRe.firstMatch(bizLines.first.text) : bizRe.firstMatch(all);
+  final supplierBiz = bizMatch == null ? null : '${bizMatch.group(1)}-${bizMatch.group(2)}-${bizMatch.group(3)}';
+
+  // 공급받는자(우리 매장) 상호: "픽고 샐러드키친 귀하" / "귀하"만 따로 읽히면 같은 줄 왼쪽 글자
+  String? recipient;
+  final to = _firstWhere(lines, (l) => l.compact.contains('귀하') || l.compact.contains('귀중'));
+  if (to != null) {
+    final before = to.text.split(RegExp(r'귀\s*[하중]')).first.trim();
+    if (before.replaceAll(' ', '').length >= 2) {
+      recipient = before;
+    } else {
+      final left = _sameRow(lines, to).where((l) => l.cx < to.cx && l != to).toList()
+        ..sort((a, b) => b.cx.compareTo(a.cx));
+      if (left.isNotEmpty) recipient = left.first.text.trim();
+    }
+  }
+
+  // "귀하"가 없으면 '공급받는자' 칸의 상호를 받는 업체로
+  final recv = recvAnchor;
+  if (recipient == null && recv != null) {
+    final theirs = labels.where((l) => l != lab).toList()..sort((a, b) => dist(a, recv).compareTo(dist(b, recv)));
+    if (theirs.isNotEmpty) {
+      final t = theirs.first;
+      final rest = clean(t.text);
+      if (rest.replaceAll(' ', '').length >= 2) {
+        recipient = rest;
+      } else {
+        final right = _sameRow(lines, t).where((l) => l.cx > t.cx && l != t && clean(l.text).replaceAll(' ', '').length >= 2).toList()
+          ..sort((a, b) => a.cx.compareTo(b.cx));
+        if (right.isNotEmpty) recipient = clean(right.first.text);
+      }
+    }
+  }
+
+  // 표 머리글 위치 (품목·품명 · 규격 · 단위 · 수량) — 명세표마다 이름이 조금씩 달라 여러 이름을 찾음
+  bool head(_Line l, String w) => l.compact == w || l.compact.startsWith(w);
+  bool headAny(_Line l, List<String> ws) => l.compact.length <= 8 && ws.any((w) => head(l, w));
+  const nameWords = ['품목', '품명', '상품명', '제품명', '품목명', '내역', '적요'];
+  final nameHeader = _firstWhere(lines, (l) => headAny(l, nameWords)) ?? _firstWhere(words, (w) => nameWords.contains(w.compact));
+  // 표 머리글 낱말: 선 없는 표는 "단위 수량 단가"처럼 한 줄로 읽혀서 낱말로 찾아야 함 (품목 머리글과 같은 높이만)
+  _Line? headWord(List<String> ws) => _firstWhere(
+      words, (w) => ws.contains(w.compact) && (nameHeader == null || (w.cy - nameHeader.cy).abs() < nameHeader.box.height * 1.5));
+  final specHeader = headWord(const ['규격', '사양']) ?? _firstWhere(lines, (l) => headAny(l, const ['규격', '사양']));
+  final unitHeader = headWord(const ['단위']) ?? _firstWhere(lines, (l) => l.compact == '단위' || head(l, '단위'));
+  final qtyHeader = headWord(const ['수량', '입고수량', '출고수량']) ??
+      _firstWhere(lines, (l) => l.compact.length <= 8 && (head(l, '수량') || l.compact.contains('입고수량') || l.compact.contains('출고수량')));
+  final priceHeader = headWord(const ['단가']) ?? _firstWhere(lines, (l) => head(l, '단가'));
+  final amountHeader = headWord(const ['공급가액', '공급가', '금액']) ??
+      _firstWhere(
+          lines,
+          (l) => l.compact == '금액' || (nameHeader != null && l.compact.startsWith('공급가') && (l.cy - nameHeader.cy).abs() < nameHeader.box.height));
+  // 사진 기울기: 머리글 왼쪽(품목)과 오른쪽(금액·단가) 높이 차이 → 같은 행을 찾을 때 보정
+  final slopeRef = amountHeader ?? priceHeader ?? qtyHeader;
+  final slope = nameHeader != null && slopeRef != null && (slopeRef.cx - nameHeader.cx).abs() > 50
+      ? ((slopeRef.cy - nameHeader.cy) / (slopeRef.cx - nameHeader.cx)).clamp(-0.2, 0.2).toDouble()
+      : 0.0;
+  final cells = words.isNotEmpty ? words : lines;
+
+  // 같은 줄에서 머리글 x 위치와 가장 가까운 글자
+  _Line? cellUnder(_Line? header, Iterable<_Line> row, bool Function(_Line) ok) {
+    if (header == null) return null;
+    final cands = row.where(ok).toList()..sort((a, b) => (a.cx - header.cx).abs().compareTo((b.cx - header.cx).abs()));
+    if (cands.isEmpty || (cands.first.cx - header.cx).abs() > header.box.width * 2.5) return null;
+    return cands.first;
+  }
+
+  final names = knownNames.map((n) => n.replaceAll(RegExp(r'\s+'), '')).where((n) => n.isNotEmpty).toList();
+  bool isKnown(String text) => names.any((n) => invoiceNameMatches(text, n));
+
+  // 한 품목 줄에서 수량·규격·단위 읽기
+  OcrItem readRow(_Line l, String name, [String inlineSpec = '', _RowTail? inline]) {
+    final row = _sameRow(cells, l, slope).where((x) => x != l && !(x.cx >= l.box.left && x.cx <= l.box.right && (x.cy - l.cy).abs() < l.box.height)).toList();
+    int? qty = _intOf(cellUnder(qtyHeader, row, (x) => _intOf(x.text) != null)?.text ?? '') ?? inline?.qty;
+    if (qty == null) {
+      // 머리글을 못 찾으면: 품목명 오른쪽(단위 칸 이후)에서 처음 나오는 작은 정수
+      final right = row.where((x) => x.cx > l.cx && (unitHeader == null || x.cx >= unitHeader.cx - 1)).toList()
+        ..sort((a, b) => a.cx.compareTo(b.cx));
+      for (final x in right) {
+        final n = _intOf(x.text);
+        if (n != null) {
+          qty = n;
+          break;
+        }
+      }
+    }
+    if (qty == null) {
+      // 한 줄로 합쳐 읽힌 경우: "1 완숙토마토 개 개 4 1,500 6,000" → 품목명 뒤 첫 정수
+      final tokens = l.text.split(RegExp(r'\s+'));
+      final at = tokens.indexWhere((t) => t.contains(name) || name.contains(t));
+      for (final t in tokens.skip(at < 0 ? 0 : at + 1)) {
+        final n = _intOf(t);
+        if (n != null) {
+          qty = n;
+          break;
+        }
+      }
+    }
+    final specRe = RegExp(r'^[\d][\d,.]*\s*(kg|g|ml|L|l|구|개입|입)$', caseSensitive: false);
+    final spec = cellUnder(specHeader, row, (x) => specRe.hasMatch(x.compact))?.text ??
+        row.where((x) => x.cx > l.cx && specRe.hasMatch(x.compact)).map((x) => x.text).firstOrNull ??
+        inlineSpec;
+    final unit = cellUnder(unitHeader, row, (x) => _unitWords.contains(x.compact))?.compact ?? inline?.unit ?? '';
+    final price = _moneyOf(cellUnder(priceHeader, row, (x) => _moneyOf(x.text) != null)?.text ?? '') ?? inline?.price;
+    final amount = _moneyOf(cellUnder(amountHeader, row, (x) => _moneyOf(x.text) != null)?.text ?? '') ?? inline?.amount;
+    // 한 자리 수량은 가장 잘 틀림: 못 읽었으면 공급가액 ÷ 단가로 채움 (나누어떨어질 때만)
+    if (qty == null && price != null && amount != null && price > 0 && amount % price == 0 && amount ~/ price <= 9999) qty = amount ~/ price;
+    return OcrItem(name: name, qty: qty, spec: spec, unit: unit, price: price, amount: amount);
+  }
+
+  final items = <OcrItem>[];
+  final used = <_Line>{};
+
+  // ① 표 영역(품목 머리글 아래 ~ 총수량/소계/합계 위)의 품목 칸을 모두 읽기 → 신규 품목도 잡힘
+  if (nameHeader != null) {
+    final end = _firstWhere(
+        lines,
+        (l) =>
+            l.cy > nameHeader.box.bottom &&
+            (l.compact.contains('소계') || l.compact.contains('총수량') || l.compact.contains('합계') || l.compact.startsWith('공급가액')));
+    final bottom = end?.cy ?? double.infinity;
+    // 품목 칸(또는 그 왼쪽 일자·번호 칸)에서 시작하는 줄만: 단위·수량 칸의 글자 조각('봉'을 '아피'로 읽은 것 등)은 품목이 아님
+    final cands = lines
+        .where((l) => l.cy > nameHeader.box.bottom && l.cy < bottom - 2)
+        .where((l) => l.box.left < nameHeader.box.right)
+        .where((l) => RegExp(r'[가-힣]{2,}').hasMatch(l.compact) && _intOf(l.text) == null)
+        .where((l) => !const {'면세', '과세', '영세'}.contains(l.compact))
+        .toList()
+      ..sort((a, b) => a.cy.compareTo(b.cy));
+    final found = <(double, OcrItem)>[]; // (세로 위치, 품목) — 명세표 순서대로 넣기 위해
+    for (final l in cands) {
+      used.add(l);
+      // 앞의 번호("1 ")·일자("11/27 ") 지우기, 뒤에 붙어 읽힌 단위·수량·금액("병 2 6,000 …") 떼어 내기
+      final tail = _splitRowTail(_stripRowHead(l.text));
+      var name = tail.name;
+      // "완숙토마토 5kg"처럼 품명 칸에 규격이 붙어 있으면 나눔
+      var inlineSpec = '';
+      final sm = RegExp(r'^(.*?[가-힣A-Za-z)])\s*(\d[\d,.]*\s*(?:kg|g|ml|L|l|구|개입))$', caseSensitive: false).firstMatch(name);
+      if (sm != null) {
+        name = sm.group(1)!.trim();
+        inlineSpec = sm.group(2)!;
+      }
+      found.add((l.cy, readRow(l, stripTableMarks(name), inlineSpec, tail)));
+    }
+    // 품목명은 못 읽고 규격만 읽힌 줄 ("양파 15kg" → "15kg"): 버리지 않고 '품목명 확인 필요'로 넣어 사장님이 고르게 함
+    final specOnly = RegExp(r'^\d[\d,.]*(kg|g|ml|l|구|개입)$', caseSensitive: false);
+    for (final l in lines) {
+      if (used.contains(l) || l.cy <= nameHeader.box.bottom || l.cy >= bottom - 2 || l.box.left >= nameHeader.box.right) continue;
+      if (!specOnly.hasMatch(l.compact)) continue;
+      if (found.any((f) => (f.$1 - l.cy).abs() < l.box.height * 0.6)) continue; // 이미 이름이 있는 행
+      used.add(l);
+      found.add((l.cy, readRow(l, '품목명 확인 필요', l.compact)));
+    }
+    found.sort((a, b) => a.$1.compareTo(b.$1));
+    items.addAll(found.map((f) => f.$2));
+  }
+
+  // ② 표 머리글을 못 찾았거나 놓친 경우: 등록된 품목 이름이 들어간 줄
+  for (final l in lines) {
+    if (used.contains(l) || !isKnown(l.compact)) continue;
+    if (items.any((o) => invoiceNameMatches(l.text, o.name))) continue;
+    used.add(l);
+    final words = l.text.split(RegExp(r'\s+'));
+    final tail = _splitRowTail(_stripRowHead(l.text));
+    final name = words.length > 2 ? tail.name.split(RegExp(r'\s+')).firstWhere(isKnown, orElse: () => tail.name) : tail.name;
+    items.add(readRow(l, stripTableMarks(name), specFromName(tail.name), tail));
+  }
+  return InvoiceOcrResult(
+    lineCount: lines.length,
+    supplier: _nullIfEmpty(stripTableMarks(supplier)),
+    supplierBiz: supplierBiz,
+    recipient: _nullIfEmpty(stripTableMarks(recipient)),
+    date: date,
+    number: no,
+    items: items,
+    rawText: rawText,
+  );
+}
+
+String? _nullIfEmpty(String? s) => s == null || s.isEmpty ? null : s;
+
+/// 명세표에 자주 쓰는 단위 (단위 칸에서 이 글자만 단위로 인정)
+const _unitWords = {
+  '개', '병', '팩', '망', '봉', '판', '통', '캔', '단', '포', '장', '근', '롤', '박스', '상자', '봉지', '묶음', '마리', '세트', '바구니', //
+  'kg', 'KG', 'Kg', 'g', 'L', 'l', 'ml', 'ML', 'EA', 'ea', 'BOX', 'box', 'Box',
+};
+
+/// 줄 앞의 번호·일자 지우기: "1 완숙토마토" / "11/27 완숙토마토" / "11.27 완숙토마토" → "완숙토마토"
+String _stripRowHead(String text) => text
+    .trim()
+    .replaceAll(RegExp(r'^\d{1,2}\s*[/.\-]\s*\d{1,2}\s+'), '')
+    .replaceAll(RegExp(r'^\d+[.)]?\s+'), '')
+    .trim();
+
+/// 한 줄로 합쳐 읽힌 품목 줄 나누기: "레몬착즙원액 1,000ml 병 2 6,000 12,000 1,200"
+/// → 이름 "레몬착즙원액 1,000ml" / 단위 병 / 수량 2 / 단가 6,000 / 금액 12,000
+class _RowTail {
+  const _RowTail(this.name, {this.unit, this.qty, this.price, this.amount});
+  final String name;
+  final String? unit;
+  final int? qty;
+  final int? price;
+  final int? amount;
+}
+
+_RowTail _splitRowTail(String text) {
+  final t = text.split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
+  // 이름 다음에 처음 나오는 '단위' 또는 '순수 숫자(1, 6,000)'부터는 다른 칸 (규격 "1,000ml"·"30구"는 숫자가 아니라 이름에 남김)
+  var cut = -1;
+  for (var i = 1; i < t.length; i++) {
+    if (_unitWords.contains(t[i]) || _moneyOf(t[i]) != null) {
+      cut = i;
+      break;
+    }
+  }
+  if (cut < 0) return _RowTail(text.trim());
+  final rest = t.sublist(cut);
+  String? unit;
+  if (_unitWords.contains(rest.first)) unit = rest.removeAt(0);
+  final nums = [for (final x in rest) _moneyOf(x)].whereType<int>().toList();
+  int? qty;
+  if (nums.isNotEmpty && nums.first <= 9999 && _intOf(rest.firstWhere((x) => _moneyOf(x) != null)) != null) qty = nums.removeAt(0);
+  return _RowTail(
+    t.sublist(0, cut).join(' '),
+    unit: unit,
+    qty: qty,
+    price: nums.isNotEmpty ? nums[0] : null,
+    amount: nums.length > 1 ? nums[1] : null,
+  );
+}
+
+/// 표 테두리를 글자로 잘못 읽은 것 지우기: "|픽고 샐러드키친" → "픽고 샐러드키친", "l완숙토마토" → "완숙토마토"
+String stripTableMarks(String? s) {
+  if (s == null) return '';
+  return s
+      .replaceAll(RegExp(r'^[\s|｜│┃¦‖!:\[\]]+'), '')
+      .replaceAll(RegExp(r'[\s|｜│┃¦\[\]]+$'), '')
+      .replaceAll(RegExp(r'^[Il1ㅣᅵ丨ǀ](?=\s*[가-힣])'), '') // 세로줄이 I·l·1·ㅣ로 읽힌 경우 (뒤가 한글일 때만)
+      .trim();
+}
+
+/// "완숙토마토" → "토마토", "레몬즙 원액" → "레몬즙" 처럼 앞뒤 수식어를 뺀 핵심 이름
+String _core(String n) {
+  for (final w in ['완숙', '국산', '특']) {
+    if (n.startsWith(w) && n.length > w.length + 1) return n.substring(w.length);
+  }
+  if (n.endsWith('원액') && n.length > 3) return n.substring(0, n.length - 2);
+  return n;
+}
+
+/// 업체명 비교용: 공백·(주)·주식회사·기호를 빼고 비교 ("(주) 픽고 샐러드키친" == "픽고샐러드키친")
+String normalizeStoreName(String s) => s
+    .replaceAll(RegExp(r'\(주\)|㈜|주식회사|\(유\)|유한회사|귀하|귀중'), '')
+    .replaceAll(RegExp(r'[\s\.\,\-·()]'), '')
+    .toLowerCase();
+
+/// 같은 줄(세로 위치가 겹침)에 있는 글자들
+Iterable<_Line> _sameRow(List<_Line> lines, _Line base, [double slope = 0]) {
+  final tol = base.box.height * 0.6;
+  return lines.where((x) => (x.cy - slope * (x.cx - base.cx) - base.cy).abs() <= tol);
+}
+
+/// "4", "12" 같은 순수 정수만 (1,500 같은 금액과 15kg 같은 규격은 제외)
+int? _intOf(String s) {
+  final t = s.trim();
+  if (!RegExp(r'^\d{1,4}$').hasMatch(t)) return null;
+  return int.parse(t);
+}
+
+/// "1,500", "0", "12000", "₩3,000" 같은 금액 (못 읽으면 null)
+int? _moneyOf(String s) {
+  final t = s.replaceAll(RegExp(r'[\s₩원]'), '');
+  if (!RegExp(r'^\d{1,3}(,\d{3})+$|^\d{1,9}$').hasMatch(t)) return null;
+  return int.tryParse(t.replaceAll(',', ''));
+}
+
+_Line? _firstWhere(List<_Line> lines, bool Function(_Line) test) {
+  for (final l in lines) {
+    if (test(l)) return l;
+  }
+  return null;
+}
+
+/// 명세표 품목명이 앱 품목명과 같은 품목인지 ("레몬착즙원액" ↔ "레몬즙 원액"처럼 조금 달라도)
+bool invoiceNameMatches(String ocrName, String itemName) {
+  final o = ocrName.replaceAll(RegExp(r'\s+|\(.*?\)'), '');
+  final n = itemName.replaceAll(RegExp(r'\s+'), '');
+  if (o.isEmpty || n.isEmpty) return false;
+  if (o.contains(n) || (o.length >= 2 && n.contains(o))) return true;
+  final core = _core(n);
+  if (core.length >= 2 && o.contains(core)) return true;
+  // 글자 순서가 거의 같으면 같은 품목 ("레몬착즙원액" ↔ "레몬즙원액")
+  final short = o.length < n.length ? o : n;
+  return short.length >= 3 && _lcs(o, n) >= short.length * 0.8;
+}
+
+/// 가장 긴 공통 부분 수열 길이
+int _lcs(String a, String b) {
+  final dp = List.generate(a.length + 1, (_) => List.filled(b.length + 1, 0));
+  for (var i = 1; i <= a.length; i++) {
+    for (var j = 1; j <= b.length; j++) {
+      dp[i][j] = a[i - 1] == b[j - 1] ? dp[i - 1][j - 1] + 1 : (dp[i - 1][j] > dp[i][j - 1] ? dp[i - 1][j] : dp[i][j - 1]);
+    }
+  }
+  return dp[a.length][b.length];
+}

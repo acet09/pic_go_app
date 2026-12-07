@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>픽고 POS (시연용)</title>
+<style>
+  :root { --blue:#3767F0; --blueDark:#244CCB; --blueLight:#ECF2FF; --ink:#16263C; --muted:#708097; --border:#E4EAF2; --bg:#F1F5FC; --teal:#1F997A; --tealBg:#EAF8F2; --red:#DE575B; --redBg:#FFF0F1; --warn:#C98B18; --warnBg:#FFF6E4; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Pretendard","Noto Sans KR","Malgun Gothic",sans-serif; background:var(--bg); color:var(--ink); }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 20px 16px 40px; }
+  header { display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; }
+  h1 { font-size: 22px; margin:0; }
+  h1 small { font-size: 12px; color: var(--muted); font-weight: 600; margin-left: 6px; }
+  .who { font-size: 12.5px; color: var(--muted); display:flex; gap:8px; align-items:center; }
+  .card { background:#fff; border:1px solid var(--border); border-radius:16px; padding:16px; margin-bottom:14px; }
+  .label { font-size: 13px; font-weight: 800; color: var(--muted); margin: 0 0 10px; }
+  input { width:100%; padding:12px; border:1px solid var(--border); border-radius:10px; font-size:15px; margin-bottom:10px; }
+  button { font-family: inherit; cursor:pointer; }
+  .btn { width:100%; border:0; border-radius:12px; padding:15px; font-size:16px; font-weight:800; background:var(--blue); color:#fff; }
+  .btn:disabled { background:#B9C6E4; cursor:not-allowed; }
+  .link { border:0; background:none; color:var(--muted); font-size:12.5px; text-decoration:underline; padding:0; }
+  .seg { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .seg button { padding:14px; border-radius:12px; border:1.5px solid var(--border); background:#fff; font-size:16px; font-weight:800; color:#677991; }
+  .seg button.on { border-color:var(--blue); background:var(--blueLight); color:var(--blue); }
+  .menus { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; }
+  .menu { position:relative; border:1.5px solid var(--border); border-radius:14px; background:#fff; padding:22px 10px; font-size:17px; font-weight:800; color:var(--ink); }
+  .menu:active { background:var(--blueLight); }
+  .menu .cnt { position:absolute; top:8px; right:8px; min-width:26px; height:26px; border-radius:13px; background:var(--blue); color:#fff; font-size:13px; line-height:26px; }
+  .cart { display:flex; align-items:center; gap:10px; min-height:24px; font-size:15px; font-weight:700; margin-bottom:12px; }
+  .cart span { flex:1; }
+  .cart .empty { color:var(--muted); font-weight:600; }
+  .orders { list-style:none; margin:0; padding:0; }
+  .orders li { display:flex; gap:10px; align-items:flex-start; padding:10px 0; border-top:1px solid #EEF2F8; font-size:14px; }
+  .orders li:first-child { border-top:0; }
+  .orders .no { font-weight:800; min-width:64px; }
+  .orders .body { flex:1; }
+  .orders .memo { font-size:12px; color:var(--muted); margin-top:3px; }
+  .badge { font-size:12px; font-weight:800; padding:4px 9px; border-radius:20px; white-space:nowrap; }
+  .b-wait { background:var(--warnBg); color:var(--warn); }
+  .b-done { background:var(--tealBg); color:var(--teal); }
+  .b-fail { background:var(--redBg); color:var(--red); }
+  .err { color:var(--red); font-size:13px; font-weight:700; min-height:18px; margin:4px 0 8px; }
+  .hint { font-size:12px; color:var(--muted); margin-top:8px; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>픽고 POS<small>시연용 · 주문이 앱으로 바로 가요</small></h1>
+    <div class="who hidden" id="who"><span id="whoText"></span><button class="link" id="logout">로그아웃</button></div>
+  </header>
+
+  <p class="card hint" id="boot">연결 중…</p>
+
+  <!-- 로그인: 앱과 같은 매장 계정 -->
+  <section class="card hidden" id="loginView">
+    <p class="label">앱과 같은 매장 계정으로 로그인</p>
+    <input id="lid" placeholder="아이디 또는 이메일" autocomplete="username">
+    <input id="lpw" type="password" placeholder="비밀번호" autocomplete="current-password">
+    <div class="err" id="loginErr"></div>
+    <button class="btn" id="loginBtn">로그인</button>
+  </section>
+
+  <section class="hidden" id="posView">
+    <div class="card">
+      <p class="label">① 주문 방식</p>
+      <div class="seg" id="channel">
+        <button data-ch="홀" class="on">홀</button>
+        <button data-ch="배달">배달</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <p class="label">② 메뉴 (누를 때마다 1개씩 담겨요)</p>
+      <div class="menus" id="menus"><span class="hint">메뉴를 불러오는 중…</span></div>
+    </div>
+
+    <div class="card">
+      <div class="cart"><span id="cartText" class="empty">담은 메뉴가 없어요</span><button class="link" id="clear">비우기</button></div>
+      <div class="err" id="sendErr"></div>
+      <button class="btn" id="send" disabled>주문 보내기</button>
+    </div>
+
+    <div class="card">
+      <p class="label">최근 주문</p>
+      <ul class="orders" id="orders"><li class="hint">아직 주문이 없어요</li></ul>
+      <p class="hint">'접수'는 앱이 아직 받지 않은 주문이에요. 앱이 켜져 있으면 1~2초 안에 '처리됨'으로 바뀌어요.</p>
+    </div>
+  </section>
+</div>
+
+<script>
+  // Firebase를 8초 안에 못 불러오면 (인터넷·차단) 빈 화면 대신 안내
+  setTimeout(() => {
+    if (window.__posReady) return;
+    const b = document.getElementById("boot");
+    b.className = "card err";
+    b.textContent = "Firebase를 불러오지 못했어요. 인터넷 연결을 확인하고 새로고침해 주세요. (index.html을 더블클릭해서 열었다면 실행방법.txt처럼 서버로 열어 주세요)";
+  }, 8000);
+</script>
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+  import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+  import { getFirestore, doc, getDoc, collection, onSnapshot, addDoc, serverTimestamp, query, orderBy, limit } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+  // Firebase 웹 앱 설정 (프로젝트 picgo-app-2026). 공개 식별값이며 데이터 보호는 Firestore 보안 규칙이 담당
+  const firebaseConfig = {
+    apiKey: "AIzaSyBy3GKrlxi5XQ5P-tUYgv1uvbstyTWZpxA",
+    authDomain: "picgo-app-2026.firebaseapp.com",
+    projectId: "picgo-app-2026",
+    storageBucket: "picgo-app-2026.firebasestorage.app",
+    messagingSenderId: "405492630598",
+    appId: "1:405492630598:web:627ee6c5d9705258acf647",
+  };
+  const app = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db = getFirestore(app);
+
+  const $ = (id) => document.getElementById(id);
+  let channel = "홀";
+  let menus = [];          // [{id, name}]
+  const cart = new Map();  // 메뉴ID → 수량
+  let unsub = [];
+
+  // ---------- 로그인 (앱과 같은 방식: 아이디면 usernames/{아이디}의 이메일로) ----------
+  $("loginBtn").onclick = async () => {
+    $("loginErr").textContent = "";
+    let id = $("lid").value.trim();
+    const pw = $("lpw").value;
+    if (!id || !pw) { $("loginErr").textContent = "아이디와 비밀번호를 입력해 주세요."; return; }
+    $("loginBtn").disabled = true;
+    try {
+      if (!id.includes("@")) {
+        const snap = await getDoc(doc(db, "usernames", id.toLowerCase()));
+        id = snap.exists() ? (snap.data()["이메일"] || "") : "";
+        if (!id) throw { code: "auth/user-not-found" };
+      }
+      await signInWithEmailAndPassword(auth, id, pw);
+    } catch (e) {
+      const code = e && e.code || "";
+      $("loginErr").textContent =
+        code.includes("invalid-credential") || code.includes("wrong-password") || code.includes("user-not-found")
+          ? "아이디 또는 비밀번호가 맞지 않아요."
+          : "로그인하지 못했어요. (" + (code || e) + ")";
+    }
+    $("loginBtn").disabled = false;
+  };
+  $("lpw").addEventListener("keydown", (e) => { if (e.key === "Enter") $("loginBtn").click(); });
+  $("logout").onclick = () => signOut(auth);
+
+  onAuthStateChanged(auth, (user) => {
+    window.__posReady = true;
+    $("boot").classList.add("hidden");
+    unsub.forEach((u) => u()); unsub = [];
+    $("loginView").classList.toggle("hidden", !!user);
+    $("posView").classList.toggle("hidden", !user);
+    $("who").classList.toggle("hidden", !user);
+    if (!user) return;
+    $("whoText").textContent = user.email;
+    start(user.uid);
+  });
+
+  // ---------- 매장 메뉴 · 최근 주문 (실시간) ----------
+  function start(uid) {
+    unsub.push(onSnapshot(collection(db, "users", uid, "메뉴"), (q) => {
+      menus = q.docs.map((d) => ({ id: d.id, name: d.data()["메뉴명"] || d.id })).sort((a, b) => a.id.localeCompare(b.id, "ko", { numeric: true }));
+      for (const id of [...cart.keys()]) if (!menus.some((m) => m.id === id)) cart.delete(id);
+      renderMenus(); renderCart();
+    }, (e) => { $("menus").innerHTML = '<span class="err">메뉴를 불러오지 못했어요. (' + e.code + ')</span>'; }));
+
+    const recent = query(collection(db, "users", uid, "주문"), orderBy("주문일시", "desc"), limit(8));
+    unsub.push(onSnapshot(recent, (q) => renderOrders(q.docs.map((d) => d.data()))));
+
+    $("send").onclick = () => send(uid);
+  }
+
+  function renderMenus() {
+    const box = $("menus");
+    if (!menus.length) { box.innerHTML = '<span class="hint">등록된 메뉴가 없어요. 앱에서 메뉴를 추가하거나 시연 데이터를 불러와 주세요.</span>'; return; }
+    box.innerHTML = "";
+    for (const m of menus) {
+      const b = document.createElement("button");
+      b.className = "menu";
+      b.textContent = m.name;
+      const n = cart.get(m.id) || 0;
+      if (n) { const c = document.createElement("span"); c.className = "cnt"; c.textContent = n; b.appendChild(c); }
+      b.onclick = () => { cart.set(m.id, (cart.get(m.id) || 0) + 1); renderMenus(); renderCart(); };
+      box.appendChild(b);
+    }
+  }
+
+  function cartLines() {
+    return menus.filter((m) => cart.get(m.id)).map((m) => ({ "메뉴ID": m.id, "메뉴명": m.name, "수량": cart.get(m.id) }));
+  }
+
+  function renderCart() {
+    const lines = cartLines();
+    const t = $("cartText");
+    t.className = lines.length ? "" : "empty";
+    t.textContent = lines.length ? lines.map((l) => l["메뉴명"] + " " + l["수량"]).join(" · ") + "  (" + channel + ")" : "담은 메뉴가 없어요";
+    $("send").disabled = !lines.length;
+  }
+
+  $("clear").onclick = () => { cart.clear(); renderMenus(); renderCart(); };
+  for (const b of $("channel").querySelectorAll("button")) {
+    b.onclick = () => {
+      channel = b.dataset.ch;
+      for (const x of $("channel").querySelectorAll("button")) x.classList.toggle("on", x === b);
+      renderCart();
+    };
+  }
+
+  // ---------- 주문 보내기: users/{uid}/주문 에 '접수'로 저장 → 앱이 받아서 처리 ----------
+  async function send(uid) {
+    const lines = cartLines();
+    if (!lines.length) return;
+    $("send").disabled = true;
+    $("sendErr").textContent = "";
+    const now = new Date();
+    const two = (v) => String(v).padStart(2, "0");
+    const no = two(now.getHours()) + two(now.getMinutes()) + two(now.getSeconds());
+    try {
+      await addDoc(collection(db, "users", uid, "주문"), {
+        "주문번호": no,
+        "채널": channel,
+        "품목": lines,
+        "상태": "접수",
+        "주문일시": serverTimestamp(),
+        "출처": "웹 POS",
+      });
+      cart.clear(); renderMenus();
+    } catch (e) {
+      $("sendErr").textContent = "주문을 보내지 못했어요. 인터넷 연결을 확인해 주세요. (" + (e.code || e) + ")";
+    }
+    renderCart();
+  }
+
+  function renderOrders(list) {
+    const ul = $("orders");
+    if (!list.length) { ul.innerHTML = '<li class="hint">아직 주문이 없어요</li>'; return; }
+    ul.innerHTML = "";
+    for (const o of list) {
+      const li = document.createElement("li");
+      const st = o["상태"] || "접수";
+      const cls = st === "처리됨" ? "b-done" : st === "접수" ? "b-wait" : "b-fail";
+      const items = (o["품목"] || []).map((l) => l["메뉴명"] + " " + l["수량"]).join(" · ");
+      const memo = st === "처리됨" ? (o["차감내역"] || []).join(", ") : (o["메모"] || "");
+      li.innerHTML = '<span class="no"></span><div class="body"><div class="t"></div><div class="memo"></div></div><span class="badge ' + cls + '"></span>';
+      li.querySelector(".no").textContent = "#" + (o["주문번호"] || "");
+      li.querySelector(".t").textContent = (o["채널"] || "") + " · " + items;
+      li.querySelector(".memo").textContent = memo;
+      li.querySelector(".badge").textContent = st === "처리됨" ? "처리됨 ✓" : st === "접수" ? "접수…" : st;
+      ul.appendChild(li);
+    }
+  }
+</script>
+</body>
+</html>

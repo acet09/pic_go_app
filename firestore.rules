@@ -1,0 +1,23 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 회원(ERD 회원 테이블): 로그인한 본인만 자기 문서와 그 아래 데이터(품목, 입고명세표 등)를 읽고 쓸 수 있음
+    match /users/{uid} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+    match /users/{uid}/{document=**} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+    // 아이디 → 이메일 연결표: 아이디로 로그인할 때 이메일을 찾고, 가입할 때 아이디 중복을 막는 용도
+    match /usernames/{name} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if request.auth != null && request.resource.data.uid == request.auth.uid;
+      // 이메일을 바꾼 본인만 자기 아이디의 이메일을 고칠 수 있음 (uid는 바꿀 수 없음)
+      allow update: if request.auth != null && resource.data.uid == request.auth.uid
+                    && request.resource.data.uid == request.auth.uid;
+      // 회원 탈퇴: 본인 아이디 문서만 지울 수 있음
+      allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
+    }
+  }
+}
