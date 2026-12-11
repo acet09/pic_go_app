@@ -8,8 +8,9 @@ import 'package:app_picgo/services/invoice_ocr.dart';
 import 'package:app_picgo/state/app_state.dart';
 
 void main() {
-  // 12/11 홈 개편: 홈은 프로필 카드 + '우리 가게' 카드(초기 등록 후). 스플래시·로그인은 Firebase가 필요해서
+  // 12/11 홈 개편: 홈은 상단 매장 카드 + '우리 가게' 카드(초기 등록 후). 스플래시·로그인은 Firebase가 필요해서
   // 시연 데이터를 넣은 앱 틀(MainShell)을 바로 띄운다.
+  // 상단 카드는 현건 12/11 디자인: 사장님 인사·프로필 사진 대신 날짜 + 식당 이름 + 오늘 확인할 것 3개
   testWidgets('홈 화면과 하단 메뉴가 표시된다', (tester) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 2.0;
@@ -21,10 +22,16 @@ void main() {
       ChangeNotifierProvider.value(value: s, child: const MaterialApp(home: MainShell())),
     );
     await tester.pump();
-    expect(find.text('안녕하세요,'), findsOneWidget);
-    expect(find.text('사장님'), findsOneWidget);
-    expect(find.text('우리 가게'), findsOneWidget);
-    expect(find.text('재고'), findsOneWidget);
+    expect(s.setupComplete, isTrue);
+    // 예전 프로필 카드 인사말은 없어짐
+    expect(find.text('안녕하세요,'), findsNothing);
+    expect(find.text('사장님'), findsNothing);
+    // 상단 매장 카드: 회원 정보가 없으면 식당 이름 자리에 '우리 가게' + 아래 '우리 가게' 카드 제목 = 2곳
+    expect(find.text('우리 가게'), findsNWidgets(2));
+    expect(find.text('재고 부족 ${s.lowItems.length}'), findsOneWidget);
+    expect(find.text('입고 예정 ${s.expectedDeliveries.length}'), findsOneWidget);
+    expect(find.text('품절 임박 ${s.soonOutMenuCount}'), findsOneWidget);
+    expect(find.text('재고'), findsOneWidget); // 하단 탭
   });
 
   // 명세서 자동 등록 결과 화면에서 아래 탭을 누르면 등록을 취소할지 먼저 물어본다
