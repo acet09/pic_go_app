@@ -4,7 +4,7 @@
     <!-- 홈 상단 기온: 대략적인 현재 위치 (geolocator) -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <application
-        android:label="app_picgo"
+        android:label="픽고"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
