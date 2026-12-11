@@ -116,13 +116,6 @@ class SettingsScreen extends StatelessWidget {
               context,
               MaterialPageRoute(builder: (_) => OnboardingScreen(homeBuilder: (_) => const SizedBox(), replay: true)),
             )),
-        ('로그아웃', Icons.logout_rounded, () async {
-          final ok = await confirmDialog(context, '로그아웃할까요?');
-          if (!ok || !context.mounted) return;
-          context.read<AppState>().setTab(AppState.tabHome);
-          Navigator.popUntil(context, (r) => r.isFirst);
-          await AuthService.signOut(); // AuthGate가 로그인 화면으로 바꿔 줌
-        }),
       ]),
     ];
     return SubPage(
@@ -133,6 +126,21 @@ class SettingsScreen extends StatelessWidget {
         _AccountCard(member: context.watch<AppState>().member),
         const SizedBox(height: 16),
         for (final (title, icon, entries) in groups) _SettingsGroup(title: title, icon: icon, entries: entries),
+        const SizedBox(height: 12),
+        // 로그아웃은 묶음 밖 맨 아래에 따로 둠
+        AppButton(
+          label: '로그아웃',
+          icon: const Icon(Icons.logout_rounded, size: 18),
+          secondary: true,
+          full: true,
+          onPressed: () async {
+            final ok = await confirmDialog(context, '로그아웃할까요?');
+            if (!ok || !context.mounted) return;
+            context.read<AppState>().setTab(AppState.tabHome);
+            Navigator.popUntil(context, (r) => r.isFirst);
+            await AuthService.signOut(); // AuthGate가 로그인 화면으로 바꿔 줌
+          },
+        ),
       ],
     );
   }

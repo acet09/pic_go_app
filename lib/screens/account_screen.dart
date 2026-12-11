@@ -139,8 +139,8 @@ class _AccountScreenState extends State<AccountScreen> {
   late final Member? _m = context.read<AppState>().member;
   late final _store = TextEditingController(text: _m?.storeName ?? '');
   late final _owner = TextEditingController(text: _m?.ownerName ?? '');
-  // 프로필 사진·아이콘은 홈 프로필 카드를 눌러서 바꿈 (ProfilePhotoScreen)
-  late final _phone = TextEditingController(text: _m?.phone ?? '');
+  // 프로필 사진·아이콘은 12/11에 홈에서 뺌 (ProfilePhotoScreen은 더 이상 열지 않음)
+  late final _phone = TextEditingController(text: PhoneNumberFormatter.format(_m?.phone ?? ''));
   late final _email = TextEditingController(text: _m?.email ?? '');
   final _pw = TextEditingController();
 
@@ -230,7 +230,13 @@ class _AccountScreenState extends State<AccountScreen> {
         ],
         AuthField(label: '사장님 이름', controller: _owner),
         AuthField(label: '매장(식당) 이름', controller: _store, error: _errors['store']),
-        AuthField(label: '전화번호', controller: _phone, keyboardType: TextInputType.phone, error: _errors['phone']),
+        AuthField(
+          label: '전화번호',
+          controller: _phone,
+          keyboardType: TextInputType.phone,
+          inputFormatters: const [PhoneNumberFormatter()],
+          error: _errors['phone'],
+        ),
         AuthField(
           label: '이메일',
           controller: _email,
@@ -251,6 +257,9 @@ class _AccountScreenState extends State<AccountScreen> {
           const SizedBox(height: 12),
         ],
         AppButton(label: _busy ? '저장 중…' : '저장', full: true, onPressed: _busy || m == null ? null : _save),
+        const SizedBox(height: 10),
+        // 저장하지 않고 매장 설정으로 돌아가기
+        AppButton(label: '돌아가기', secondary: true, full: true, onPressed: _busy ? null : () => Navigator.pop(context)),
         const SizedBox(height: 28),
         Center(
           child: TextButton(

@@ -42,8 +42,11 @@ class Member {
 
 /// 화면에 그대로 보여 줄 한글 오류
 class AuthFailure implements Exception {
-  const AuthFailure(this.message);
+  const AuthFailure(this.message, {this.code});
   final String message;
+
+  /// Firebase 오류 코드 (예: 'email-already-in-use'). 화면이 경우별로 다르게 보여 줄 때 씀
+  final String? code;
   @override
   String toString() => message;
 }
@@ -60,6 +63,21 @@ class AuthService {
 
   /// 아이디 규칙: 영문 소문자·숫자·밑줄 4~20자
   static final userIdPattern = RegExp(r'^[a-z0-9_]{4,20}$');
+
+  /// 비밀번호 규칙: 영문·숫자·특수기호를 모두 넣어 6자 이상 (공백 불가)
+  static final passwordPattern = RegExp(r'^(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9\s])\S{6,}$');
+  static const passwordRule = '영문·숫자·특수기호를 모두 넣어 6자 이상';
+
+  /// 가입 화면에서 아이디를 입력하는 동안 바로 중복 확인 (usernames/{아이디} 문서가 있으면 사용 중)
+  static Future<bool> isUserIdTaken(String userId) async {
+    final id = userId.trim().toLowerCase();
+    if (!userIdPattern.hasMatch(id)) return false;
+    try {
+      return (await _usernames.doc(id).get()).exists;
+    } on FirebaseException {
+      return false; // 확인 실패(인터넷 등)는 가입하기를 누를 때 다시 확인
+    }
+  }
 
   static Stream<User?> authChanges() => _auth.authStateChanges();
 
@@ -80,7 +98,7 @@ class AuthService {
     final nameRef = _usernames.doc(id);
 
     try {
-      if ((await nameRef.get()).exists) throw const AuthFailure('이미 사용 중인 아이디예요.');
+      if ((await nameRef.get()).exists) throw const AuthFailure('이미 사용 중인 아이디예요.', code: 'user-id-taken');
     } on FirebaseException catch (e) {
       throw AuthFailure(_message(e.code));
     }
@@ -89,7 +107,7 @@ class AuthService {
     try {
       cred = await _auth.createUserWithEmailAndPassword(email: mail, password: password);
     } on FirebaseAuthException catch (e) {
-      throw AuthFailure(_message(e.code));
+      throw AuthFailure(_message(e.code), code: e.code);
     }
 
     final uid = cred.user!.uid;
@@ -248,7 +266,7 @@ class AuthService {
   static String _message(String code) => switch (code) {
         'email-already-in-use' => '이미 가입된 이메일이에요.',
         'invalid-email' => '이메일 형식이 맞지 않아요.',
-        'weak-password' => '비밀번호는 6자 이상으로 정해 주세요.',
+        'weak-password' => '비밀번호는 영문·숫자·특수기호를 모두 넣어 6자 이상으로 정해 주세요.',
         'user-not-found' || 'wrong-password' || 'invalid-credential' => '아이디 또는 비밀번호가 맞지 않아요.',
         'user-disabled' => '사용이 중지된 계정이에요.',
         'too-many-requests' => '시도가 너무 많아요. 잠시 후 다시 해 주세요.',
