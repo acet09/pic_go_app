@@ -249,19 +249,23 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
     });
 
-    testWidgets('홈: 변동 없으면 평균 마진율 카드', (tester) async {
+    // 12/11 홈 개편: 원가 카드·단가 변동 알림 카드는 빠지고, '우리 가게' 카드의 [메뉴] 탭에 메뉴별 가격·원가·마진이 나온다
+    testWidgets('홈: 메뉴 탭에 메뉴별 원가·마진', (tester) async {
       final s = demoState();
       await pump(tester, s, const Scaffold(body: HomeScreen()));
-      expect(find.text('메뉴 원가'), findsOneWidget);
-      expect(find.textContaining('메뉴 3개 · 평균 마진율'), findsOneWidget);
+      await tester.tap(find.text('메뉴'));
+      await tester.pump();
+      expect(find.text('13,000원 · 원가 3,425원 · 마진 74%'), findsOneWidget); // 크림파스타
     });
 
-    testWidgets('홈: 생크림 인상 뒤 노란 알림 카드', (tester) async {
+    testWidgets('홈: 생크림 인상 뒤 메뉴 탭 원가가 바뀐다', (tester) async {
       final s = demoState();
       approveWithPrices(s, {'cream': 7.7});
       await pump(tester, s, const Scaffold(body: HomeScreen()));
-      expect(find.text('단가 변동 · 메뉴 1개 원가가 바뀌었어요'), findsOneWidget);
-      expect(find.text('생크림 +10% → 크림파스타 원가 +105원'), findsOneWidget);
+      await tester.tap(find.text('메뉴'));
+      await tester.pump();
+      expect(find.text('13,000원 · 원가 3,530원 · 마진 73%'), findsOneWidget); // 크림파스타 +105원
+      expect(find.text('13,000원 · 원가 3,425원 · 마진 74%'), findsNothing);
     });
 
     testWidgets('입고 완료 화면: 원가 변화 안내와 [메뉴 원가 보기]', (tester) async {

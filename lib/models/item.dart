@@ -17,7 +17,11 @@ class Item {
     this.unitCost,
     this.prevCost,
     this.costChangedAt = '',
+    this.supplierId = '',
   });
+
+  /// 이 품목을 받는 거래처ID (비어 있으면 미지정). 12/11 바코드 삭제 전에는 바코드에 붙어 있던 값
+  String supplierId;
 
   /// 매입 단가가 마지막으로 바뀌기 전 값 (메뉴 원가 변화 계산용). 바뀐 적 없으면 null
   double? prevCost;
@@ -181,35 +185,35 @@ class RestockRequest {
 }
 
 /// 시연용 초기 데이터: 메뉴 3개(토마토 샐러드·크림파스타·포크커틀렛)를 운영 중인 매장
-/// 거래처 A 한빛식자재(농산물·식자재) / B 다온축산(축산·유제품) — 품목별 거래처는 seedBarcodes()의 거래처ID로 연결
+/// 거래처 A 한빛식자재(농산물·식자재) / B 다온축산(축산·유제품) — 품목별 거래처는 Item.supplierId (supA·supB)로 연결
 /// 바질·빵가루는 시연용으로 일부러 안전재고보다 적게 둠 (홈 부족 알림 → 발주로 해결)
 /// 생크림은 안전재고(900ml) 바로 위 1,000ml: 크림파스타 1개(150ml) 주문이면 850ml로 떨어지며 상단 알림이 뜸
 /// 매입 단가(unitCost)는 시연 명세표 단가 기준 (예: 돼지등심 1kg 13,000원 → 13원/g)
 List<Item> seedItems() => [
       // ---- A 한빛식자재 ----
-      Item(id: 'tomato', name: '완숙토마토', icon: '🍅', unit: '개', qty: 36, safe: 20, storage: '냉장', lastReceived: '2026-11-24', unitWeightG: 200, description: '낱개', category: '농산물', unitCost: 1500),
-      Item(id: 'onion', name: '양파', icon: '🧅', unit: 'g', qty: 9000, safe: 5000, storage: '상온', lastReceived: '2026-11-21', unitWeightG: null, description: '15kg 망', category: '농산물', unitCost: 1.2),
-      Item(id: 'basil', name: '바질', icon: '🌿', unit: 'g', qty: 60, safe: 150, storage: '냉장', lastReceived: '2026-11-21', unitWeightG: null, description: '100g 팩', category: '농산물', unitCost: 45),
-      Item(id: 'garlic', name: '마늘', icon: '🧄', unit: 'g', qty: 800, safe: 300, storage: '냉장', lastReceived: '2026-11-21', unitWeightG: null, description: '깐마늘 1kg 봉', category: '농산물', unitCost: 9),
-      Item(id: 'cabbage', name: '양배추', icon: '🥬', unit: 'g', qty: 4000, safe: 2000, storage: '냉장', lastReceived: '2026-11-24', unitWeightG: null, description: '1통(약 2kg)', category: '농산물', unitCost: 1.5),
-      Item(id: 'lemon', name: '레몬즙 원액', icon: '🍋', unit: 'ml', qty: 800, safe: 300, storage: '냉장', lastReceived: '2026-11-21', unitWeightG: null, description: '1,000ml 병', category: '가공식품', unitCost: 6),
-      Item(id: 'olive', name: '올리브오일', icon: '🫒', unit: 'ml', qty: 1500, safe: 500, storage: '상온', lastReceived: '2026-11-21', unitWeightG: null, description: '1L 병', category: '가공식품', unitCost: 15),
-      Item(id: 'pasta', name: '스파게티면', icon: '🍝', unit: 'g', qty: 3500, safe: 1500, storage: '상온', lastReceived: '2026-11-24', unitWeightG: null, description: '1kg 봉', category: '가공식품', unitCost: 4.5),
-      Item(id: 'flour', name: '밀가루', icon: '🌾', unit: 'g', qty: 2500, safe: 1000, storage: '상온', lastReceived: '2026-11-21', unitWeightG: null, description: '중력분 1kg 봉', category: '가공식품', unitCost: 1.5),
-      Item(id: 'crumbs', name: '빵가루', icon: '🍞', unit: 'g', qty: 300, safe: 800, storage: '상온', lastReceived: '2026-11-21', unitWeightG: null, description: '1kg 봉', category: '가공식품', unitCost: 3),
-      Item(id: 'cutsauce', name: '돈가스 소스', icon: '🥫', unit: 'ml', qty: 1500, safe: 600, storage: '냉장', lastReceived: '2026-11-21', unitWeightG: null, description: '2L 통', category: '가공식품', unitCost: 4),
+      Item(id: 'tomato', name: '완숙토마토', icon: '🍅', unit: '개', qty: 36, safe: 20, storage: '냉장', lastReceived: '2026-11-24', unitWeightG: 200, description: '낱개', category: '농산물', unitCost: 1500, supplierId: 'supA'),
+      Item(id: 'onion', name: '양파', icon: '🧅', unit: 'g', qty: 9000, safe: 5000, storage: '상온', lastReceived: '2026-11-21', unitWeightG: null, description: '15kg 망', category: '농산물', unitCost: 1.2, supplierId: 'supA'),
+      Item(id: 'basil', name: '바질', icon: '🌿', unit: 'g', qty: 60, safe: 150, storage: '냉장', lastReceived: '2026-11-21', unitWeightG: null, description: '100g 팩', category: '농산물', unitCost: 45, supplierId: 'supA'),
+      Item(id: 'garlic', name: '마늘', icon: '🧄', unit: 'g', qty: 800, safe: 300, storage: '냉장', lastReceived: '2026-11-21', unitWeightG: null, description: '깐마늘 1kg 봉', category: '농산물', unitCost: 9, supplierId: 'supA'),
+      Item(id: 'cabbage', name: '양배추', icon: '🥬', unit: 'g', qty: 4000, safe: 2000, storage: '냉장', lastReceived: '2026-11-24', unitWeightG: null, description: '1통(약 2kg)', category: '농산물', unitCost: 1.5, supplierId: 'supA'),
+      Item(id: 'lemon', name: '레몬즙 원액', icon: '🍋', unit: 'ml', qty: 800, safe: 300, storage: '냉장', lastReceived: '2026-11-21', unitWeightG: null, description: '1,000ml 병', category: '가공식품', unitCost: 6, supplierId: 'supA'),
+      Item(id: 'olive', name: '올리브오일', icon: '🫒', unit: 'ml', qty: 1500, safe: 500, storage: '상온', lastReceived: '2026-11-21', unitWeightG: null, description: '1L 병', category: '가공식품', unitCost: 15, supplierId: 'supA'),
+      Item(id: 'pasta', name: '스파게티면', icon: '🍝', unit: 'g', qty: 3500, safe: 1500, storage: '상온', lastReceived: '2026-11-24', unitWeightG: null, description: '1kg 봉', category: '가공식품', unitCost: 4.5, supplierId: 'supA'),
+      Item(id: 'flour', name: '밀가루', icon: '🌾', unit: 'g', qty: 2500, safe: 1000, storage: '상온', lastReceived: '2026-11-21', unitWeightG: null, description: '중력분 1kg 봉', category: '가공식품', unitCost: 1.5, supplierId: 'supA'),
+      Item(id: 'crumbs', name: '빵가루', icon: '🍞', unit: 'g', qty: 300, safe: 800, storage: '상온', lastReceived: '2026-11-21', unitWeightG: null, description: '1kg 봉', category: '가공식품', unitCost: 3, supplierId: 'supA'),
+      Item(id: 'cutsauce', name: '돈가스 소스', icon: '🥫', unit: 'ml', qty: 1500, safe: 600, storage: '냉장', lastReceived: '2026-11-21', unitWeightG: null, description: '2L 통', category: '가공식품', unitCost: 4, supplierId: 'supA'),
       // 설탕·정제염·후추: 입고만 기록하고 레시피 차감은 하지 않음 (사용자가 관리자 보정으로 직접 맞춤)
-      Item(id: 'salt', name: '정제염', icon: '🧂', unit: 'g', qty: 800, safe: 200, storage: '상온', lastReceived: '2026-11-13', unitWeightG: null, description: '1kg 봉', category: '조미료', unitCost: 1.2),
-      Item(id: 'sugar', name: '설탕', icon: '🧂', unit: 'g', qty: 700, safe: 300, storage: '상온', lastReceived: '2026-11-13', unitWeightG: null, description: '1kg 봉', category: '조미료', unitCost: 1.5),
-      Item(id: 'pepper', name: '후추', icon: '🧂', unit: 'g', qty: 40, safe: 10, storage: '상온', lastReceived: '2026-11-13', unitWeightG: null, description: '50g 통', category: '조미료', unitCost: 60),
+      Item(id: 'salt', name: '정제염', icon: '🧂', unit: 'g', qty: 800, safe: 200, storage: '상온', lastReceived: '2026-11-13', unitWeightG: null, description: '1kg 봉', category: '조미료', unitCost: 1.2, supplierId: 'supA'),
+      Item(id: 'sugar', name: '설탕', icon: '🧂', unit: 'g', qty: 700, safe: 300, storage: '상온', lastReceived: '2026-11-13', unitWeightG: null, description: '1kg 봉', category: '조미료', unitCost: 1.5, supplierId: 'supA'),
+      Item(id: 'pepper', name: '후추', icon: '🧂', unit: 'g', qty: 40, safe: 10, storage: '상온', lastReceived: '2026-11-13', unitWeightG: null, description: '50g 통', category: '조미료', unitCost: 60, supplierId: 'supA'),
       // ---- B 다온축산 ----
-      Item(id: 'pork', name: '돼지등심', icon: '🥩', unit: 'g', qty: 2400, safe: 1500, storage: '냉장', lastReceived: '2026-11-25', unitWeightG: null, description: '돈가스용 1kg 팩', category: '축산물', unitCost: 13),
-      Item(id: 'bacon', name: '베이컨', icon: '🥓', unit: 'g', qty: 700, safe: 300, storage: '냉장', lastReceived: '2026-11-22', unitWeightG: null, description: '1kg 팩', category: '축산물', unitCost: 15),
-      Item(id: 'egg', name: '달걀', icon: '🥚', unit: '개', qty: 24, safe: 10, storage: '냉장', lastReceived: '2026-11-22', unitWeightG: 55, description: '특란 30구 판', category: '축산물', unitCost: 326.7),
-      Item(id: 'butter', name: '무염버터', icon: '🧈', unit: 'g', qty: 600, safe: 225, storage: '냉장', lastReceived: '2026-11-22', unitWeightG: null, description: '450g 개', category: '유제품', unitCost: 18.9),
-      Item(id: 'parmesan', name: '파마산 치즈', icon: '🧀', unit: 'g', qty: 350, safe: 100, storage: '냉장', lastReceived: '2026-11-22', unitWeightG: null, description: '227g 통', category: '유제품', unitCost: 39.6),
-      Item(id: 'cream', name: '생크림', icon: '🥛', unit: 'ml', qty: 1000, safe: 900, storage: '냉장', lastReceived: '2026-11-25', unitWeightG: null, description: '1,000ml 팩', category: '유제품', unitCost: 7),
-      Item(id: 'milk', name: '우유', icon: '🥛', unit: 'ml', qty: 2000, safe: 1000, storage: '냉장', lastReceived: '2026-11-25', unitWeightG: null, description: '1,000ml 팩', category: '유제품', unitCost: 2.5),
+      Item(id: 'pork', name: '돼지등심', icon: '🥩', unit: 'g', qty: 2400, safe: 1500, storage: '냉장', lastReceived: '2026-11-25', unitWeightG: null, description: '돈가스용 1kg 팩', category: '축산물', unitCost: 13, supplierId: 'supB'),
+      Item(id: 'bacon', name: '베이컨', icon: '🥓', unit: 'g', qty: 700, safe: 300, storage: '냉장', lastReceived: '2026-11-22', unitWeightG: null, description: '1kg 팩', category: '축산물', unitCost: 15, supplierId: 'supB'),
+      Item(id: 'egg', name: '달걀', icon: '🥚', unit: '개', qty: 24, safe: 10, storage: '냉장', lastReceived: '2026-11-22', unitWeightG: 55, description: '특란 30구 판', category: '축산물', unitCost: 326.7, supplierId: 'supB'),
+      Item(id: 'butter', name: '무염버터', icon: '🧈', unit: 'g', qty: 600, safe: 225, storage: '냉장', lastReceived: '2026-11-22', unitWeightG: null, description: '450g 개', category: '유제품', unitCost: 18.9, supplierId: 'supB'),
+      Item(id: 'parmesan', name: '파마산 치즈', icon: '🧀', unit: 'g', qty: 350, safe: 100, storage: '냉장', lastReceived: '2026-11-22', unitWeightG: null, description: '227g 통', category: '유제품', unitCost: 39.6, supplierId: 'supB'),
+      Item(id: 'cream', name: '생크림', icon: '🥛', unit: 'ml', qty: 1000, safe: 900, storage: '냉장', lastReceived: '2026-11-25', unitWeightG: null, description: '1,000ml 팩', category: '유제품', unitCost: 7, supplierId: 'supB'),
+      Item(id: 'milk', name: '우유', icon: '🥛', unit: 'ml', qty: 2000, safe: 1000, storage: '냉장', lastReceived: '2026-11-25', unitWeightG: null, description: '1,000ml 팩', category: '유제품', unitCost: 2.5, supplierId: 'supB'),
       // ---- 소모품 ----
       Item(id: 'container', name: '배달 용기', icon: '📦', unit: '개', qty: 60, safe: 20, storage: '기타', lastReceived: '2026-11-13', unitWeightG: null, description: '낱개', category: '소모품', unitCost: 150),
     ];

@@ -5,7 +5,6 @@ import '../models/business.dart';
 import '../models/item.dart';
 import '../state/app_state.dart';
 import '../theme/app_colors.dart';
-import '../widgets/barcode_section.dart';
 import '../widgets/common.dart';
 import '../widgets/form_parts.dart';
 import 'inventory/inventory_dashboard_page.dart' show StockItemCard;
@@ -308,7 +307,7 @@ class _StockCardRow extends StatelessWidget {
 
 /// 품목 상세 + 품목 설정 + 변동 이력
 class ItemDetail extends StatefulWidget {
-  const ItemDetail({super.key, required this.item, this.backLabel = '재고 목록', this.onBack, this.showDelete = true, this.showBarcodes = true});
+  const ItemDetail({super.key, required this.item, this.backLabel = '재고 목록', this.onBack, this.showDelete = true});
   final Item item;
 
   /// 뒤로가기 글자와 동작. onBack이 없으면 재고 목록으로 돌아감
@@ -317,9 +316,6 @@ class ItemDetail extends StatefulWidget {
 
   /// 맨 아래 [품목 삭제] 버튼 표시
   final bool showDelete;
-
-  /// 바코드 등록·삭제 칸 표시
-  final bool showBarcodes;
 
   @override
   State<ItemDetail> createState() => _ItemDetailState();
@@ -330,6 +326,7 @@ class _ItemDetailState extends State<ItemDetail> {
   late final _weight = TextEditingController(text: widget.item.unitWeightG == null ? '' : fmt(widget.item.unitWeightG!).replaceAll(',', ''));
   late String _storage = widget.item.storage;
   late String _category = widget.item.category;
+  late String _supplierId = widget.item.supplierId; // '' = 거래처 구분 없음
 
   @override
   void dispose() {
@@ -434,6 +431,13 @@ class _ItemDetailState extends State<ItemDetail> {
             options: [for (final x in storages) (x, x)],
             onChanged: (v) => setState(() => _storage = v),
           ),
+          // 12/11 바코드 삭제: 품목의 거래처는 여기서 고름 (재입고 문자·홈 거래처 카드에 씀)
+          LabeledDropdown(
+            label: '거래처',
+            value: s.suppliers.any((x) => x.id == _supplierId) ? _supplierId : '',
+            options: [('', '구분 없음'), for (final x in s.suppliers) (x.id, x.name)],
+            onChanged: (v) => setState(() => _supplierId = v),
+          ),
           if (item.unit == '개') LabeledField(label: '개당 평균 무게 (g)', controller: _weight, number: true),
           // 환산출처: 직접 입력 / 명세표 규격 ÷ 개수
           if (item.unit == '개' && item.weightSource.isNotEmpty && item.unitWeightG != null)
@@ -447,12 +451,12 @@ class _ItemDetailState extends State<ItemDetail> {
             full: true,
             onPressed: () {
               FocusScope.of(context).unfocus();
-              toast(context, s.saveItemConfig(item, _safe.text, _storage, _weight.text, category: _category));
+              final sid = s.suppliers.any((x) => x.id == _supplierId) ? _supplierId : '';
+              toast(context, s.saveItemConfig(item, _safe.text, _storage, _weight.text, category: _category, supplierId: sid));
             },
           ),
         ]),
       ),
-      if (widget.showBarcodes) ItemBarcodeSection(item: item),
       const SectionTitle('재고 변동 이력'),
       AppCard(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),

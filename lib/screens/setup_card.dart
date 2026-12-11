@@ -4,14 +4,14 @@ import 'package:provider/provider.dart';
 import '../state/app_state.dart';
 import '../theme/app_colors.dart';
 import '../widgets/common.dart';
-import '../widgets/form_parts.dart' show toast;
 import 'item_add_screen.dart';
 import 'menu_screens.dart';
 import 'settings_screen.dart' show SuppliersScreen, SubPage;
+import 'setup_photo.dart';
 
-/// 초기 등록 안내 카드: ① 거래처 → ② 바코드(재고 품목) → ③ 메뉴
-/// 로그인 후 홈 맨 위에 보이고, 세 단계를 다 끝내면 사라진다 (설정 > 초기 등록에서 다시 볼 수 있음).
-/// 단계마다 [등록하기](기존 등록 화면)와 [예시로 채우기](시연용 더미 데이터)가 있다.
+/// 초기 가게정보 등록 카드: ① 거래처 → ② 재고 품목 → ③ 메뉴 (12/11 바코드 삭제)
+/// 로그인 후 홈에 보이고, 세 단계를 다 끝내면 '우리 가게' 카드로 바뀐다 (설정 > 초기 등록에서 다시 볼 수 있음).
+/// 지금 할 단계에 [직접 등록하기](기존 등록 화면)와 [촬영으로 등록](명세서 사진으로 채우기)이 있다. 메뉴는 명세서에 없어서 직접 등록만.
 class SetupCard extends StatelessWidget {
   const SetupCard({super.key});
 
@@ -25,15 +25,20 @@ class SetupCard extends StatelessWidget {
         done: s.setupSuppliersDone,
         status: '${s.suppliers.length}곳 등록됨',
         page: () => const SuppliersScreen(),
-        sample: s.fillSampleSuppliers,
+        photo: registerSupplierByPhoto,
       ),
       _Step(
-        title: '바코드',
-        hint: '재고 품목마다 바코드·현재 재고·안전재고',
-        done: s.setupBarcodesDone,
-        status: '품목 ${s.items.length}개 · 바코드 ${s.barcodes.length}개',
+        title: '재고 품목',
+        hint: '재고 품목마다 거래처·현재 재고·안전재고',
+        done: s.setupItemsDone,
+        status: '품목 ${s.items.length}개',
         page: () => const ItemAddScreen(backLabel: '홈'),
-        sample: s.fillSampleBarcodes,
+        photo: registerItemsByPhoto,
+        // 등록을 끝낸 뒤 [수정]은 품목 추가 화면이 아니라 하단 '재고' 탭의 재고 관리 화면 그대로
+        edit: (ctx) {
+          Navigator.of(ctx).popUntil((r) => r.isFirst); // 설정 > 초기 등록에서 열었으면 닫고
+          ctx.read<AppState>().setTab(AppState.tabStock);
+        },
       ),
       _Step(
         title: '메뉴',
@@ -41,29 +46,17 @@ class SetupCard extends StatelessWidget {
         done: s.setupMenusDone,
         status: '메뉴 ${s.menus.length}개 등록됨',
         page: () => const MenuListScreen(),
-        sample: s.fillSampleMenus,
       ),
     ];
     final current = steps.indexWhere((e) => !e.done); // 지금 할 단계 (-1이면 모두 완료)
 
     return AppCard(
+      padding: const EdgeInsets.fromLTRB(18, 20, 18, 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(children: [
-            const Expanded(
-              child: Text('우리 가게 정보를 등록해 주세요',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AppColors.ink)),
-            ),
-            AppBadge('${s.setupDoneCount}/3 완료', type: s.setupComplete ? BadgeType.green : BadgeType.blue),
-          ]),
-          const SizedBox(height: 4),
-          Text(
-            s.setupComplete
-                ? '등록이 끝났어요. 이제 판매하면 재고가 자동으로 빠지고, 부족하면 알려 드려요.'
-                : '순서대로 등록하면 판매할 때 재고가 자동으로 빠져요.',
-            style: const TextStyle(fontSize: 12, color: AppColors.muted),
-          ),
+          const Text('초기 가게정보 등록',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -0.6, color: AppColors.ink)),
           const SizedBox(height: 10),
           for (var i = 0; i < steps.length; i++)
             _StepRow(
@@ -88,13 +81,18 @@ class SetupPage extends StatelessWidget {
 }
 
 class _Step {
-  const _Step({required this.title, required this.hint, required this.done, required this.status, required this.page, required this.sample});
+  const _Step({required this.title, required this.hint, required this.done, required this.status, required this.page, this.photo, this.edit});
   final String title;
   final String hint;
   final bool done;
   final String status;
   final Widget Function() page;
-  final String Function() sample;
+
+  /// [촬영으로 등록] (없으면 [직접 등록하기]만)
+  final Future<void> Function(BuildContext)? photo;
+
+  /// 끝낸 단계의 [수정] (없으면 [page]를 엶)
+  final void Function(BuildContext)? edit;
 }
 
 class _StepRow extends StatelessWidget {
@@ -110,8 +108,9 @@ class _StepRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = step.done ? AppColors.teal : (locked ? AppColors.navInactive : AppColors.blue);
+    final photo = step.photo;
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 10),
+      padding: const EdgeInsets.symmetric(vertical: 12),
       decoration: BoxDecoration(
         border: last ? null : const Border(bottom: BorderSide(color: AppColors.divider)),
       ),
@@ -119,7 +118,8 @@ class _StepRow extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           InkWell(
-            onTap: locked ? null : () => _open(context),
+            // 끝낸 단계만 줄을 눌러 수정 (지금 할 단계는 아래 버튼으로)
+            onTap: step.done ? () => (step.edit ?? _open)(context) : null,
             borderRadius: BorderRadius.circular(10),
             child: Row(children: [
               Container(
@@ -139,7 +139,7 @@ class _StepRow extends StatelessWidget {
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(step.title,
                       style: TextStyle(
-                          fontSize: 14,
+                          fontSize: 15,
                           fontWeight: FontWeight.w800,
                           color: locked ? AppColors.navInactive : AppColors.ink)),
                   const SizedBox(height: 2),
@@ -147,12 +147,11 @@ class _StepRow extends StatelessWidget {
                       style: const TextStyle(fontSize: 11.5, color: AppColors.muted)),
                 ]),
               ),
-              Text(step.done ? '수정 ›' : (locked ? '' : '등록하기 ›'),
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: color)),
+              if (step.done) Text('수정 ›', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: color)),
             ]),
           ),
           if (!step.done && !locked) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             Row(children: [
               const SizedBox(width: 36),
               Expanded(
@@ -163,16 +162,18 @@ class _StepRow extends StatelessWidget {
                   onPressed: () => _open(context),
                 ),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: AppButton(
-                  label: '예시로 채우기',
-                  secondary: true,
-                  dense: true,
-                  full: true,
-                  onPressed: () => toast(context, step.sample()),
+              if (photo != null) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: AppButton(
+                    label: '촬영으로 등록',
+                    secondary: true,
+                    dense: true,
+                    full: true,
+                    onPressed: () => photo(context),
+                  ),
                 ),
-              ),
+              ],
             ]),
           ],
         ],

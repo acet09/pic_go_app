@@ -30,7 +30,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     ),
     _PageData(
       tag: '실물 확인',
-      title: '바코드·원탭으로\n실물 확인',
+      title: '원탭으로\n실물 확인',
       body: '명세표와 실물을 대조하고,\n승인하면 재고에 바로 반영돼요.',
       preview: StockScreen(),
     ),

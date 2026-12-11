@@ -159,6 +159,7 @@ class _SourceTag extends StatelessWidget {
       'offline' => ('AI 미연결', BadgeType.red),
       'nodata' => ('데이터 없음', BadgeType.yellow),
       'unverified' => ('⚠ AI 답변 확인 실패', BadgeType.yellow),
+      'offtopic' => ('재고 질문만 답해요', BadgeType.gray),
       _ => ('AI 답변 실패', BadgeType.red),
     };
     return AppBadge(label, type: type);

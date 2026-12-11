@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -15,7 +14,6 @@ import 'state/app_state.dart';
 import 'theme/app_colors.dart';
 import 'widgets/app_icon.dart';
 import 'widgets/form_parts.dart' show ShellScope;
-import 'widgets/today_weather.dart';
 
 void main() {
   runApp(
@@ -75,10 +73,6 @@ class MainShell extends StatefulWidget {
 }
 
 class _MainShellState extends State<MainShell> {
-  /// 탭 위에 새 화면이 열려 있는지 (상단 바 표시용)
-  final _innerOpen = ValueNotifier<bool>(false);
-  late final _observer = _ShellObserver(_innerOpen);
-
   static const _pages = <Widget>[
     HomeScreen(),
     IntakeScreen(),
@@ -117,7 +111,6 @@ class _MainShellState extends State<MainShell> {
   @override
   void dispose() {
     _state.orderNotice.removeListener(_showOrderNotice);
-    _innerOpen.dispose();
     super.dispose();
   }
 
@@ -141,17 +134,12 @@ class _MainShellState extends State<MainShell> {
           backgroundColor: AppColors.pageBg,
           body: SafeArea(
             bottom: false,
+            // 12/11: 상단 고정 바(뒤로·홈 버튼, 날짜·기온)를 뺌. 뒤로가기는 휴대폰 뒤로 버튼(위 PopScope)으로
             child: ShellScope(
-              child: Column(children: [
-                _TopBar(innerOpen: _innerOpen),
-                Expanded(
-                  child: Navigator(
-                    key: MainShell.navKey,
-                    observers: [_observer],
-                    onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => const _TabBody(pages: _pages)),
-                  ),
-                ),
-              ]),
+              child: Navigator(
+                key: MainShell.navKey,
+                onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => const _TabBody(pages: _pages)),
+              ),
             ),
           ),
           bottomNavigationBar: const _BottomNav(),
@@ -159,82 +147,6 @@ class _MainShellState extends State<MainShell> {
       ),
     );
   }
-}
-
-/// 안쪽 Navigator에 화면이 쌓였는지 알려 줌
-class _ShellObserver extends NavigatorObserver {
-  _ShellObserver(this.open);
-  final ValueNotifier<bool> open;
-
-  void _update() => WidgetsBinding.instance.addPostFrameCallback((_) {
-        final nav = navigator;
-        if (nav != null && nav.mounted) open.value = nav.canPop();
-      });
-
-  @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) => _update();
-  @override
-  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) => _update();
-  @override
-  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) => _update();
-  @override
-  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) => _update();
-}
-
-/// 상단 고정 바: [<] 뒤로 · [집] 홈. 홈 화면에서는 숨김
-class _TopBar extends StatelessWidget {
-  const _TopBar({required this.innerOpen});
-  final ValueListenable<bool> innerOpen;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = context.watch<AppState>();
-    return ValueListenableBuilder<bool>(
-      valueListenable: innerOpen,
-      builder: (context, open, _) {
-        if (s.tab == AppState.tabHome && !open) return const SizedBox.shrink();
-        return Container(
-          height: 56,
-          padding: const EdgeInsets.symmetric(horizontal: 20), // 아래 화면 내용(왼쪽 20)과 줄 맞춤
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            border: Border(bottom: BorderSide(color: AppColors.border)),
-          ),
-          child: Row(children: [
-            _BarButton(icon: Icons.arrow_back_ios_new_rounded, label: '뒤로', onTap: () => MainShell.goBack(s)),
-            const SizedBox(width: 8), // 한 묶음으로 보이되 따로 눌리는 간격
-            _BarButton(icon: Icons.home_rounded, label: '홈', bg: AppColors.redBg, fg: AppColors.red, onTap: () => MainShell.goHome(s)),
-            const Spacer(),
-            const TodayWeather(compact: true),
-          ]),
-        );
-      },
-    );
-  }
-}
-
-class _BarButton extends StatelessWidget {
-  const _BarButton({required this.icon, required this.label, required this.onTap, this.bg = AppColors.iconBtnBg, this.fg = AppColors.ink});
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-  final Color bg;
-  final Color fg;
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-        button: true,
-        label: label,
-        child: Material(
-          color: bg,
-          borderRadius: BorderRadius.circular(12),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: onTap,
-            child: SizedBox(width: 40, height: 40, child: Icon(icon, size: 20, color: fg)),
-          ),
-        ),
-      );
 }
 
 /// 지금 고른 탭의 화면

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 
-import '../models/barcode.dart';
 import '../models/business.dart';
 import '../models/demo_records.dart';
 import '../models/item.dart';
@@ -70,7 +69,6 @@ class AppState extends ChangeNotifier {
   bool receiptApproved = false;
   final List<ChatMessage> chat = [];
   List<Supplier> suppliers = [];
-  List<ItemBarcode> barcodes = [];
 
   /// 시연 거래처: A 한빛식자재(농산물·식자재) · B 다온축산(축산·유제품). 시연 명세표 PDF(명세표_v3)와 같은 사업자번호
   static List<Supplier> defaultSuppliers() => [
@@ -184,13 +182,12 @@ class AppState extends ChangeNotifier {
   bool storeLoading = false;
   String? storeError;
 
-  /// 새 회원·데이터 초기화: 빈 매장 (품목·거래처·메뉴·바코드·옵션 없음)
+  /// 새 회원·데이터 초기화: 빈 매장 (품목·거래처·메뉴·옵션 없음)
   StoreData _emptyStore() => StoreData(
         items: [],
         suppliers: [],
         menus: [],
         favorites: [...defaultFavorites],
-        barcodes: [],
         optionRules: {},
         deliveryPackItemId: '',
         deliveryPackBasis: 'menu',
@@ -202,7 +199,6 @@ class AppState extends ChangeNotifier {
         suppliers: defaultSuppliers(),
         menus: defaultMenus(),
         favorites: [...defaultFavorites],
-        barcodes: seedBarcodes(),
         optionRules: defaultOptionRules(),
         deliveryPackItemId: 'container',
         deliveryPackBasis: 'menu',
@@ -233,7 +229,6 @@ class AppState extends ChangeNotifier {
       suppliers = data.suppliers;
       menus = data.menus;
       favorites = data.favorites;
-      barcodes = data.barcodes;
       optionRules = {...data.optionRules};
       expectedDeliveries = [...data.expected];
       dailySummary = data.dailySummary;
@@ -439,8 +434,7 @@ class AppState extends ChangeNotifier {
 
   /// 이번 입고 작업 상태를 처음으로 (사진은 그대로)
   void _clearIntakeWork() {
-    final method = receipt.method;
-    receipt = Receipt()..method = method;
+    receipt = Receipt();
     receiptApproved = false;
     invoiceOcr = null;
     invoiceByAi = false;
@@ -549,7 +543,6 @@ class AppState extends ChangeNotifier {
     final now = DateTime.now();
     String two(int n) => n.toString().padLeft(2, '0');
     manualIntake = true;
-    receipt.method = 'manual';
     receipt.date = '${now.year}-${two(now.month)}-${two(now.day)}';
     receipt.id = 'R-${now.year}${two(now.month)}${two(now.day)}-${two(now.hour)}${two(now.minute)}';
     intakeStartedAt = now;
@@ -1026,13 +1019,12 @@ class AppState extends ChangeNotifier {
   }
 
   // ---------------- 재입고 요청 (문자 초안) ----------------
-  /// 품목의 거래처: 바코드에 연결된 거래처 → 최근 입고 기록의 거래처 순으로 찾음
+  /// 품목의 거래처: 품목에 저장된 거래처ID → 최근 입고 기록의 거래처 순으로 찾음
   Supplier? supplierOfItem(String itemId) {
-    for (final b in barcodes) {
-      if (b.itemId == itemId && b.supplierId.isNotEmpty) {
-        for (final x in suppliers) {
-          if (x.id == b.supplierId) return x;
-        }
+    final sid = itemById(itemId)?.supplierId ?? '';
+    if (sid.isNotEmpty) {
+      for (final x in suppliers) {
+        if (x.id == sid) return x;
       }
     }
     for (final h in history) {
@@ -1224,6 +1216,62 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
+  // ---------------- 초기 등록: 명세서 촬영으로 품목 등록 ----------------
+  static final _tailSpec = RegExp(r'\s*([\d,.]+\s*(?:kg|g|ml|l|L|구|개입))\s*$', caseSensitive: false);
+
+  /// 명세표 품목 줄 → 등록할 품목 이름 ("달걀(특란) 30구" → "달걀", "바질 100g" → "바질")
+  static String invoiceItemName(OcrItem o) =>
+      o.name.replaceAll(RegExp(r'\(.*?\)'), '').replaceFirst(_tailSpec, '').trim();
+
+  /// 명세표 품목 줄의 규격 (규격 칸이 없으면 품목명 끝에서 꺼냄)
+  static String invoiceItemSpec(OcrItem o) => o.spec.isNotEmpty ? o.spec : specFromName(o.name);
+
+  /// 이미 등록된 품목인지 (같은 이름이거나 명세표 이름이 품목 이름과 맞음)
+  Item? registeredItemFor(OcrItem o) {
+    final name = invoiceItemName(o).replaceAll(' ', '');
+    return items.where((x) => x.name.replaceAll(' ', '') == name || invoiceNameMatches(o.name, x.name)).firstOrNull;
+  }
+
+  /// 명세표에서 고른 품목 줄을 한 번에 새 품목으로 등록 (현재 재고 0, 단위·분류·보관 자동, 품목 관리에서 '정보 입력 필요').
+  /// 이미 있는 품목·같은 이름 줄은 건너뜀. 등록한 개수를 돌려줌
+  int registerInvoiceItems(List<OcrItem> rows, String supplierId) {
+    final added = <Item>[];
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    for (final o in rows) {
+      final name = invoiceItemName(o);
+      if (name.isEmpty || registeredItemFor(o) != null) continue;
+      final spec = invoiceItemSpec(o);
+      final base = baseUnitOf(o.unit, spec);
+      final unit = units.contains(base.unit) ? base.unit : '개';
+      // 안전재고: 명세표 수량(기본단위)의 30% (나중에 품목 설정에서 고칠 수 있음)
+      final amount = ((o.qty ?? 0) > 0 ? o.qty! : 1) * base.perPack;
+      final safe = unit == '개' ? (amount * 0.3).ceilToDouble() : ((amount * 0.3) / 10).ceil() * 10.0;
+      final info = guessItemInfo(name);
+      final item = Item(
+        id: 'item${stamp + added.length}',
+        name: name,
+        icon: info.icon,
+        unit: unit,
+        qty: 0,
+        safe: safe,
+        storage: info.storage,
+        lastReceived: '',
+        unitWeightG: null,
+        description: spec.isEmpty ? '낱개' : spec,
+        category: info.category,
+        needsReview: true,
+        supplierId: supplierId,
+      );
+      items.add(item); // 다음 줄이 같은 이름이면 registeredItemFor로 건너뜀
+      added.add(item);
+    }
+    if (added.isNotEmpty) {
+      _save((r) => r.upsertItems(added));
+      notifyListeners();
+    }
+    return added.length;
+  }
+
   /// 미등록 줄 전부 한 번에 등록. 등록한 개수를 돌려줌
   int registerAllUnknownLines() {
     var n = 0;
@@ -1350,14 +1398,19 @@ class AppState extends ChangeNotifier {
   Supplier? get invoiceSupplier {
     final ocr = invoiceOcr;
     if (ocr == null) return null;
+    return matchSupplier(ocr.supplierBiz ?? '', receipt.supplier.isNotEmpty ? receipt.supplier : (ocr.supplier ?? ''));
+  }
+
+  /// 등록 거래처 찾기: 사업자등록번호가 같으면 우선, 아니면 이름으로 비교 ("(주)한빛식자재" == "한빛식자재")
+  Supplier? matchSupplier(String bizNumber, String supplierName) {
     String digits(String s) => s.replaceAll(RegExp(r'[^0-9]'), '');
-    final biz = digits(ocr.supplierBiz ?? '');
+    final biz = digits(bizNumber);
     if (biz.length == 10) {
       for (final x in suppliers) {
         if (digits(x.bizNumber) == biz) return x;
       }
     }
-    final name = normalizeStoreName(receipt.supplier.isNotEmpty ? receipt.supplier : (ocr.supplier ?? ''));
+    final name = normalizeStoreName(supplierName);
     if (name.isEmpty) return null;
     for (final x in suppliers) {
       final n = normalizeStoreName(x.name);
@@ -1366,13 +1419,16 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
+  /// 명세표 공급자 상호 → 거래처 이름 ("(주)한빛식자재" → "한빛식자재")
+  static String cleanSupplierName(String n) => stripTableMarks(n.replaceAll(RegExp(r'\(주\)|㈜|주식회사'), ''));
+
   /// 명세표를 읽었는데 거래처가 등록되어 있지 않음
   bool get supplierUnregistered => invoiceOcr != null && invoiceSupplier == null;
 
   /// 명세표에서 읽은 거래처명 (등록 화면에 미리 채울 값)
   String get invoiceSupplierName {
     final n = receipt.supplier.isNotEmpty ? receipt.supplier : (invoiceOcr?.supplier ?? '');
-    return stripTableMarks(n.replaceAll(RegExp(r'\(주\)|㈜|주식회사'), ''));
+    return cleanSupplierName(n);
   }
 
   /// 명세표 거래처 [승인]: 명세표에서 읽은 이름·사업자번호로 거래처 자동 등록. 실패하면 오류 문구
@@ -1435,8 +1491,7 @@ class AppState extends ChangeNotifier {
 
   /// 입고 등록 취소: 읽은 명세표 결과를 버리고 1단계로 (사진은 남겨 둠)
   void cancelIntake() {
-    final method = receipt.method;
-    receipt = Receipt()..method = method;
+    receipt = Receipt();
     invoiceOcr = null;
     invoiceByAi = false;
     manualIntake = false;
@@ -1468,9 +1523,8 @@ class AppState extends ChangeNotifier {
     ocrFailed = false;
     intakeStartedAt = DateTime.now(); // 입고 1건 처리 시간: 명세표 분석 시작부터
     lastIntakeSeconds = null;
-    // 이전 명세표 값·바코드 스캔 기록이 남지 않도록 새 명세표로 시작 (검수 방법만 유지)
-    final method = receipt.method;
-    receipt = Receipt()..method = method;
+    // 이전 명세표 값이 남지 않도록 새 명세표로 시작
+    receipt = Receipt();
     receiptApproved = false;
     manualIntake = false;
     fromExpected = false;
@@ -1599,11 +1653,6 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setMethod(String m) {
-    receipt.method = m;
-    notifyListeners();
-  }
-
   void setExcess(String e) {
     receipt.excess = e;
     notifyListeners();
@@ -1622,9 +1671,12 @@ class AppState extends ChangeNotifier {
     final named = invoiceSupplier?.name ?? r.supplier.trim();
     final sup = named.isEmpty ? '직접 구매' : named;
     final priceChanged = priceChanges.length;
+    final invSup = invoiceSupplier;
     final changes = <String, double>{};
     for (final l in r.activeLines) {
       final item = itemById(l.itemId!)!;
+      // 거래처가 비어 있는 품목은 이 명세표의 거래처로 연결 (재입고 문자·홈 거래처 카드에 씀)
+      if (item.supplierId.isEmpty && invSup != null) item.supplierId = invSup.id;
       var qty = r.acceptedOf(l) * l.perPack!;
       // 매입 단가: 명세표 1단위 단가 ÷ 1단위에 든 양 (재고 대시보드 금액 계산용, 덤 0원은 제외)
       // 명세표에서 읽은 단가가 있으면 매입 단가를 바꾸고 '단가' 기록을 남김 (품목 상세 단가 기록·시세 파악용)
@@ -1688,16 +1740,6 @@ class AppState extends ChangeNotifier {
     _save((r) => r.saveExpected(list));
   }
 
-  // ---------------- 바코드 ----------------
-  ItemBarcode? barcodeFor(String code) {
-    for (final b in barcodes) {
-      if (b.code == code) return b;
-    }
-    return null;
-  }
-
-  List<ItemBarcode> barcodesOf(String itemId) => barcodes.where((b) => b.itemId == itemId).toList();
-
   String supplierName(String id) {
     for (final x in suppliers) {
       if (x.id == id) return x.name;
@@ -1705,178 +1747,8 @@ class AppState extends ChangeNotifier {
     return '';
   }
 
-  /// 품목에 바코드 등록. 성공하면 null, 실패하면 이유 문구
-  String? addBarcode({required String itemId, required String code, required String packText, String supplierId = ''}) {
-    final c = code.trim();
-    if (!isValidBarcode(c)) return '바코드 번호를 확인하세요. (숫자·영문 4~32자)';
-    final item = itemById(itemId);
-    if (item == null) return '품목을 찾을 수 없어요.';
-    final pack = double.tryParse(packText.trim().replaceAll(',', ''));
-    if (pack == null || pack <= 0) return '1회 스캔 수량은 0보다 커야 해요.';
-    if (item.unit == '개' && pack != pack.roundToDouble()) return '개 단위 품목은 정수로 입력하세요.';
-    final dup = barcodeFor(c);
-    if (dup != null) {
-      final owner = itemById(dup.itemId)?.name ?? '다른 품목';
-      return dup.itemId == itemId ? '이미 등록된 바코드예요.' : '이미 ‘$owner’에 등록된 바코드예요.';
-    }
-    final b = ItemBarcode(code: c, itemId: itemId, supplierId: supplierId, packQty: pack);
-    barcodes.add(b);
-    _save((r) => r.upsertBarcode(b));
-    notifyListeners();
-    return null;
-  }
-
-  void deleteBarcode(String code) {
-    barcodes.removeWhere((b) => b.code == code);
-    _save((r) => r.deleteBarcodes([code]));
-    notifyListeners();
-  }
-
-  void _removeBarcodesOf(Set<String> itemIds) {
-    final codes = [for (final b in barcodes) if (itemIds.contains(b.itemId)) b.code];
-    if (codes.isEmpty) return;
-    barcodes.removeWhere((b) => itemIds.contains(b.itemId));
-    _save((r) => r.deleteBarcodes(codes));
-  }
-
-  // ---------------- 입고 검수: 바코드 스캔 ----------------
-  /// 입고 검수에서 바코드 하나를 읽었을 때. 등록된 바코드면 수량을 더하고 품목명을 돌려준다.
-  /// 처음 보는 바코드면 null (화면에서 품목을 고르게 함)
-  String? intakeScan(String code) {
-    final b = barcodeFor(code);
-    if (b == null) return null;
-    final item = itemById(b.itemId);
-    if (item == null) return null;
-    final r = receipt;
-    if (r.scanCount == 0) {
-      // 첫 스캔이면 실물 수량을 0부터 센다
-      for (final l in r.lines) {
-        l.actual = 0;
-      }
-    }
-    r.scanCount++;
-    r.codeCount[code] = (r.codeCount[code] ?? 0) + 1;
-    r.scanned[item.id] = (r.scanned[item.id] ?? 0) + b.packQty;
-    _syncReceiptFromScan();
-    notifyListeners();
-    return '${item.name} +${fmt(b.packQty)}${item.unit}';
-  }
-
-  /// 실물 사진에서 읽은 바코드들을 등록 바코드·명세표 품목과 대조. 일치하면 실물 수량에 더함
-  List<BarcodeCheck> checkPhotoBarcodes(List<String> codes) {
-    final out = <BarcodeCheck>[];
-    for (final code in codes) {
-      final b = barcodeFor(code);
-      final item = b == null ? null : itemById(b.itemId);
-      if (b == null || item == null) {
-        out.add(BarcodeCheck(code: code, verdict: 'unregistered'));
-        continue;
-      }
-      final onInvoice = receipt.lines.any((l) => !l.excluded && l.itemId == item.id);
-      if (!onInvoice) {
-        out.add(BarcodeCheck(code: code, verdict: 'notOnInvoice', itemName: item.name));
-        continue;
-      }
-      final added = intakeScan(code) ?? '';
-      out.add(BarcodeCheck(code: code, verdict: 'match', itemName: item.name, added: added));
-    }
-    receipt.photoChecks = [...out, ...receipt.photoChecks];
-    notifyListeners();
-    return out;
-  }
-
-  /// 명세표 품목에 바코드 등록 (2단계에서 바로). 1회 스캔 수량 = 명세표 1단위의 양
-  String? addBarcodeForLine(ReceiptLine l, String code) {
-    final id = l.itemId;
-    if (id == null || itemById(id) == null) return '먼저 품목으로 등록해 주세요.';
-    final per = l.perPack ?? 1;
-    return addBarcode(itemId: id, code: code, packText: fmt(per).replaceAll(',', ''), supplierId: invoiceSupplier?.id ?? '');
-  }
-
   /// 이번 명세표(제외하지 않은 줄)에 있는 품목인지
   bool onInvoice(String itemId) => receipt.activeLines.any((l) => l.itemId == itemId);
-
-  /// 이 바코드가 이번 명세표에 없는 품목으로 등록돼 있는지 (잘못 등록됐을 수 있음)
-  bool barcodeOffInvoice(String code) {
-    final b = barcodeFor(code);
-    return b != null && itemById(b.itemId) != null && receipt.lines.isNotEmpty && !onInvoice(b.itemId);
-  }
-
-  /// 아직 한 번도 스캔되지 않은 명세표 품목 (잘못 등록된 바코드의 진짜 주인 후보)
-  List<ReceiptLine> get unscannedLines => [
-        for (final l in receipt.activeLines)
-          if (l.itemId != null && itemById(l.itemId!) != null && (receipt.scanned[l.itemId!] ?? 0) <= 0) l,
-      ];
-
-  /// 잘못 등록됐을 수 있는 바코드: 명세표에 없는 품목으로 찍혔거나,
-  /// 그 품목은 명세표보다 많이 찍혔는데 다른 명세표 품목은 하나도 안 찍힘
-  List<String> get suspectCodes {
-    final r = receipt;
-    final zero = unscannedLines.isNotEmpty;
-    return [
-      for (final e in r.codeCount.entries)
-        if (barcodeOffInvoice(e.key) ||
-            (zero &&
-                r.activeLines.any((l) => l.itemId != null && l.itemId == barcodeFor(e.key)?.itemId && l.actual > l.expected)))
-          e.key,
-    ];
-  }
-
-  /// 바코드를 다른 품목으로 바꿈 (예: 토마토로 잘못 등록한 양파 바코드 → 양파).
-  /// 이번 입고에서 이 바코드로 센 수량도 새 품목으로 옮긴다. 1회 스캔 수량은 새 품목의 명세표 1단위(없으면 1)
-  String? reassignBarcode(String code, String newItemId) {
-    final b = barcodeFor(code);
-    final to = itemById(newItemId);
-    if (b == null) return '등록되지 않은 바코드예요.';
-    if (to == null) return '품목을 찾을 수 없어요.';
-    if (b.itemId == newItemId) return '이미 ‘${to.name}’ 바코드예요.';
-    final fromId = b.itemId;
-    final fromName = itemById(fromId)?.name ?? '다른 품목';
-    final line = receipt.activeLines.where((l) => l.itemId == newItemId && (l.perPack ?? 0) > 0).firstOrNull;
-    final newPack = line?.perPack ?? 1.0;
-    final r = receipt;
-    final n = r.codeCount[code] ?? 0;
-    if (n > 0) {
-      final left = (r.scanned[fromId] ?? 0) - n * b.packQty;
-      if (left > 0) {
-        r.scanned[fromId] = left;
-      } else {
-        r.scanned.remove(fromId);
-      }
-      r.scanned[newItemId] = (r.scanned[newItemId] ?? 0) + n * newPack;
-      _syncReceiptFromScan();
-    }
-    b
-      ..itemId = newItemId
-      ..packQty = to.unit == '개' ? newPack.roundToDouble().clamp(1, 1e9).toDouble() : newPack;
-    if (b.supplierId.isEmpty) b.supplierId = invoiceSupplier?.id ?? '';
-    _save((repo) => repo.upsertBarcode(b));
-    log(newItemId, 0, '바코드 …${code.substring(code.length > 4 ? code.length - 4 : 0)} 연결 변경 ($fromName → ${to.name})');
-    notifyListeners();
-    return null;
-  }
-
-  void _syncReceiptFromScan() {
-    final r = receipt;
-    // 스캔한 양(품목 기본단위)을 명세표 단위로: 6,000g ÷ 3,000g/망 = 2망
-    for (final l in r.lines) {
-      final per = l.perPack;
-      if (l.itemId == null || per == null || per <= 0) continue;
-      l.actual = ((r.scanned[l.itemId!] ?? 0) / per).round();
-    }
-  }
-
-  /// 바코드 스캔 결과 지우고 처음부터
-  void resetIntakeScan() {
-    receipt.scanned = {};
-    receipt.scanCount = 0;
-    receipt.codeCount = {};
-    receipt.photoChecks = [];
-    for (final l in receipt.lines) {
-      l.actual = 0;
-    }
-    notifyListeners();
-  }
 
   // ---------------- 재고 ----------------
   List<Item> get visibleItems {
@@ -1965,7 +1837,7 @@ class AppState extends ChangeNotifier {
     return out;
   }
 
-  String saveItemConfig(Item item, String safeText, String storage, String weightText, {String? category}) {
+  String saveItemConfig(Item item, String safeText, String storage, String weightText, {String? category, String? supplierId}) {
     final safe = double.tryParse(safeText.trim());
     if (safe == null || safe < 0 || !storages.contains(storage)) return '보관 구분과 안전재고를 확인하세요.';
     double? weight;
@@ -1976,6 +1848,7 @@ class AppState extends ChangeNotifier {
     item.safe = safe;
     item.storage = storage;
     if (category != null && category.trim().isNotEmpty) item.category = category.trim();
+    if (supplierId != null) item.supplierId = supplierId; // '' = 거래처 미지정
     item.needsReview = false; // 사장님이 확인하고 저장함
     if (item.unit == '개') {
       final w = (weight == null || weight == 0) ? null : weight;
@@ -2001,6 +1874,7 @@ class AppState extends ChangeNotifier {
     required String safeText,
     required String qtyText,
     required String weightText,
+    String supplierId = '',
   }) {
     name = name.trim();
     if (name.isEmpty) return '품목명을 입력하세요.';
@@ -2028,6 +1902,7 @@ class AppState extends ChangeNotifier {
       description: description.trim().isEmpty ? '낱개' : description.trim(),
       category: category,
       weightSource: (weight == null || weight == 0) ? '' : '직접 입력',
+      supplierId: supplierId,
     );
     items.add(item);
     _save((r) => r.upsertItems([item]));
@@ -2049,7 +1924,6 @@ class AppState extends ChangeNotifier {
     history.removeWhere((h) => targets.contains(h.itemId));
     if (targets.contains(selectedItemId)) selectedItemId = null;
     _save((r) => r.deleteItems(targets));
-    _removeBarcodesOf(targets);
     notifyListeners();
     return targets.length;
   }
@@ -2064,7 +1938,6 @@ class AppState extends ChangeNotifier {
     history.removeWhere((h) => h.itemId == id);
     if (selectedItemId == id) selectedItemId = null;
     _save((r) => r.deleteItem(id));
-    _removeBarcodesOf({id});
     notifyListeners();
     return null;
   }
@@ -2123,6 +1996,11 @@ class AppState extends ChangeNotifier {
     final q = question.trim();
     if (q.isEmpty || chatBusy) return;
     chat.add(ChatMessage(fromUser: true, text: q));
+    // ① 엉뚱한 질문은 AI에 보내지 않고 안내만 (매장 데이터도 밖으로 나가지 않음)
+    if (!isStoreQuestion(q)) {
+      _addAnswer(const ChatMessage(fromUser: false, text: offTopicReply, source: 'offtopic'));
+      return;
+    }
     // AI가 연결되지 않았으면 답변하지 않고 이유만 짧게 안내 (데이터·고정 답변 없음)
     final llm = LlmService.instance;
     if (!llm.isReady) {
@@ -2175,13 +2053,22 @@ class AppState extends ChangeNotifier {
     final grounding = facts?.facts ?? llmStoreData();
     final String source;
     final String text;
+    final problem = answer.isEmpty ? null : checkAiAnswer(answer, grounding);
     if (answer.isEmpty) {
       source = 'fail';
       text = 'AI 답변을 만들지 못했어요. 다시 질문해 주세요.';
+    } else if (answer.contains('OFF_TOPIC')) {
+      // ② AI가 재고·매장과 관련 없는 질문이라고 판정
+      source = 'offtopic';
+      text = offTopicReply;
     } else if (!_grounded(answer, grounding)) {
-      // AI가 데이터에 없는 숫자를 말하면 보여 주지 않음
+      // ③ AI가 데이터에 없는 숫자를 말하면 보여 주지 않음
       source = 'unverified';
       text = 'AI 답변에 매장 데이터에 없는 숫자가 있어 보여 드리지 않았어요.${facts == null ? ' 다시 질문해 주세요.' : ' 아래 매장 데이터를 확인해 주세요.'}';
+    } else if (problem != null) {
+      // ③ 앱이 하지 않은 일을 했다고 하거나, 매장에 없는 품목을 말하면 보여 주지 않음
+      source = 'unverified';
+      text = problem;
     } else {
       source = 'ai';
       text = answer;
@@ -2193,6 +2080,59 @@ class AppState extends ChangeNotifier {
       source: source,
       detail: facts?.detail,
     ));
+  }
+
+  // ---------------- 챗봇 엉뚱한 질문·답변 거르기 ----------------
+  static const offTopicReply = '픽고 AI는 우리 가게 재고·입고·발주·판매·메뉴 원가 질문에만 답해요.\n'
+      '예: "생크림 재고 얼마나 남았어?", "오늘 발주할 품목 알려줘", "크림파스타 원가는?"';
+
+  /// 재고·매장 관련 단어 (띄어쓰기를 뺀 질문에서 찾음)
+  static final _storeWords = RegExp(
+      r'재고|입고|출고|발주|주문|거래처|납품|명세|단가|가격|원가|마진|시세|메뉴|레시피|재료|식자재|판매|매출|팔|폐기|버렸|버린|유통기한|'
+      r'소진|부족|안전재고|보관|냉장|냉동|상온|품목|수량|개수|몇개|남았|남은|사용량|소모|배달|용기|POS|포스|정산|마감|가게|매장|'
+      r'할일|해야|박스|kg|키로|그램|리터|옵션|비용|지출|얼마',
+      caseSensitive: false);
+
+  /// 우리 가게 재고·매장과 관련 있는 질문인지 (관련 단어 또는 등록한 품목·메뉴·거래처 이름이 들어 있음)
+  bool isStoreQuestion(String q) {
+    final c = _normalizeQuestion(q);
+    if (_storeWords.hasMatch(c) || _chatIntent(q) != null || _itemIn(c) != null) return true;
+    final names = [for (final m in menus) m.name, for (final x in suppliers) x.name];
+    return names.any((n) {
+      final k = n.replaceAll(RegExp(r'\s+'), '');
+      return k.length >= 2 && c.contains(k);
+    });
+  }
+
+  /// 앱이 하지 않은 일을 했다고 말하는 표현 (문자·주문·저장은 사장님이 버튼을 눌러야 함)
+  static final _actionClaims = RegExp(r'보냈|발송했|주문했|발주했|주문완료|발주완료|저장했|바꿨|바꾸었|변경했|적용했|등록했|삭제했|처리했');
+
+  /// 흔한 식재료 이름: AI 답에 나왔는데 매장 데이터에 없으면 지어낸 품목으로 봄
+  static const _foodWords = [
+    '토마토', '양파', '감자', '고구마', '당근', '바질', '상추', '양상추', '루꼴라', '시금치', '깻잎', '레몬', '라임', '올리브',
+    '치즈', '우유', '생크림', '버터', '달걀', '계란', '소고기', '돼지고기', '삼겹살', '목살', '닭고기', '닭가슴살', '새우', '연어',
+    '참치', '오징어', '고등어', '조개', '홍합', '설탕', '소금', '후추', '간장', '된장', '고추장', '식초', '마늘', '생강', '양배추',
+    '배추', '파스타', '스파게티', '밀가루', '빵가루', '베이컨', '소시지', '김치', '두부', '버섯', '고추', '대파', '쪽파', '오이',
+    '애호박', '가지', '브로콜리', '파프리카', '옥수수', '아보카도', '딸기', '바나나', '사과', '오렌지', '케첩', '마요네즈',
+    '식용유', '참기름', '들기름', '어묵',
+  ];
+  static const _sameFood = {'계란': '달걀', '달걀': '계란'};
+
+  /// AI 답 검사: 문제가 있으면 보여 주지 않을 이유, 괜찮으면 null.
+  /// (숫자 검사는 [_grounded]) 앱이 하지 않은 일을 했다고 함 / 매장 데이터에 없는 식재료 이름
+  static String? checkAiAnswer(String answer, String grounding) {
+    final a = answer.replaceAll(RegExp(r'\s+'), '');
+    if (_actionClaims.hasMatch(a)) {
+      return 'AI 답변에 앱이 하지 않은 일(주문·문자·저장 등)이 들어 있어 보여 드리지 않았어요. 다시 질문해 주세요.';
+    }
+    final g = grounding.replaceAll(RegExp(r'\s+'), '');
+    for (final w in _foodWords) {
+      if (!a.contains(w) || g.contains(w)) continue;
+      final same = _sameFood[w];
+      if (same != null && g.contains(same)) continue;
+      return 'AI 답변에 매장에 없는 품목(‘$w’)이 들어 있어 보여 드리지 않았어요. 다시 질문해 주세요.';
+    }
+    return null;
   }
 
   void _addAnswer(ChatMessage m) {
@@ -2679,12 +2619,97 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ---------------- 초기 등록: ① 거래처 → ② 바코드(재고 품목) → ③ 메뉴 ----------------
+  // ---------------- 초기 등록: ① 거래처 → ② 재고 품목 → ③ 메뉴 ----------------
   bool get setupSuppliersDone => suppliers.isNotEmpty;
-  bool get setupBarcodesDone => items.isNotEmpty && barcodes.isNotEmpty;
+  bool get setupItemsDone => items.isNotEmpty;
   bool get setupMenusDone => menus.isNotEmpty;
-  int get setupDoneCount => [setupSuppliersDone, setupBarcodesDone, setupMenusDone].where((x) => x).length;
+  int get setupDoneCount => [setupSuppliersDone, setupItemsDone, setupMenusDone].where((x) => x).length;
   bool get setupComplete => setupDoneCount == 3;
+
+  // ---------------- 홈 '우리 가게' 카드 (초기 등록 후): 품목 · 메뉴 · 거래처 ----------------
+  bool _isToday(DateTime t) {
+    final n = DateTime.now();
+    return t.year == n.year && t.month == n.month && t.day == n.day;
+  }
+
+  /// 오늘 POS 판매로 재고를 자동으로 뺀 횟수 (재고이력 kind '판매', 재료 한 줄이 1회)
+  int get todayAutoDeducts => history.where((h) => h.kind == '판매' && _isToday(h.time)).length;
+
+  /// 품목을 급한 순서로: 부족(안전재고 대비 남은 비율이 낮은 순) → 3일 안에 소진 예상 → 나머지(이름순)
+  List<Item> get itemsByUrgency {
+    int rank(Item x) => x.isLow ? 0 : ((daysLeft(x.id) ?? 99) < 3 ? 1 : 2);
+    double ratio(Item x) => x.safe <= 0 ? 1 : x.qty / x.safe;
+    return [...items]..sort((a, b) {
+        final r = rank(a).compareTo(rank(b));
+        if (r != 0) return r;
+        if (rank(a) == 0) return ratio(a).compareTo(ratio(b));
+        if (rank(a) == 1) return (daysLeft(a.id) ?? 99).compareTo(daysLeft(b.id) ?? 99);
+        return a.name.compareTo(b.name);
+      });
+  }
+
+  /// 지금 재고로 이 메뉴를 몇 개 더 만들 수 있는지와 가장 먼저 떨어지는 재료. 계산할 수 없으면 null
+  (double, Item)? menuServingsLeft(SaleMenu m) {
+    (double, Item)? best;
+    for (final r in m.recipe) {
+      final item = itemById(r.itemId);
+      if (item == null) continue;
+      final need = toStockUnit(item, r.qty, r.unit);
+      if (need == null || need <= 0) continue;
+      final left = item.qty <= 0 ? 0.0 : item.qty / need;
+      if (best == null || left < best.$1) best = (left, item);
+    }
+    return best;
+  }
+
+  /// 품절이 가까운 메뉴 수 (지금 재고로 10개 미만)
+  int get soonOutMenuCount => menus.where((m) => (menuServingsLeft(m)?.$1 ?? 99) < 10).length;
+
+  /// 오늘 POS 주문으로 팔린 메뉴별 개수 (사유 'POS 주문 #번호 (홀) · 메뉴 2 · 메뉴 1', 주문마다 한 번만 셈)
+  Map<String, int> get todayMenuSales {
+    final seen = <String>{};
+    final m = <String, int>{};
+    for (final h in history) {
+      if (h.kind != '판매' || !h.reason.startsWith('POS 주문 #') || !_isToday(h.time)) continue;
+      final parts = h.reason.split(' · ');
+      if (!seen.add(parts.first)) continue; // 같은 주문의 다른 재료 기록은 건너뜀
+      for (final p in parts.skip(1)) {
+        final mm = RegExp(r'^(.+?)\s+(\d+)$').firstMatch(p.trim());
+        if (mm == null) continue;
+        m[mm.group(1)!] = (m[mm.group(1)!] ?? 0) + int.parse(mm.group(2)!);
+      }
+    }
+    return m;
+  }
+
+  /// 이 메뉴가 오늘 팔린 개수 (메뉴 이름과 POS 상품명 별칭을 모두 셈)
+  int menuSoldToday(SaleMenu menu, [Map<String, int>? sales]) {
+    final s = sales ?? todayMenuSales;
+    return {menu.name, ...menu.aliases}.fold(0, (sum, n) => sum + (s[n] ?? 0));
+  }
+
+  /// 이 거래처에 연결된 품목 수 (품목의 거래처ID 기준)
+  int supplierItemCount(Supplier sup) => items.where((x) => x.supplierId == sup.id).length;
+
+  /// 이 거래처에서 받는 품목 중 부족한 것
+  List<Item> supplierLowItems(Supplier sup) => lowItems.where((x) => supplierOfItem(x.id)?.id == sup.id).toList();
+
+  /// 이 거래처의 마지막 입고 승인 시각 (입고 기록이 없으면 null)
+  DateTime? supplierLastIntake(Supplier sup) {
+    DateTime? last;
+    for (final r in intakes) {
+      if (r.supplier == sup.name && (last == null || r.time.isAfter(last))) last = r.time;
+    }
+    return last;
+  }
+
+  /// 이 거래처의 입고 예정 (없으면 null)
+  ExpectedDelivery? supplierExpected(Supplier sup) {
+    for (final e in expectedDeliveries) {
+      if (e.supplierId == sup.id || e.supplier == sup.name) return e;
+    }
+    return null;
+  }
 
   /// ① 예시로 채우기: 시연 거래처 2곳 (이미 있는 거래처는 그대로 두고 추가)
   String fillSampleSuppliers() {
@@ -2697,29 +2722,20 @@ class AppState extends ChangeNotifier {
     return '예시 거래처 ${add.length}곳을 등록했어요: ${add.map((x) => x.name).join(', ')}';
   }
 
-  /// ② 예시로 채우기: 시연 재고 품목과 바코드 (모든 재고 품목에 바코드가 있다고 가정)
-  String fillSampleBarcodes() {
+  /// ② 예시로 채우기: 시연 재고 품목 (등록된 거래처면 품목의 거래처로 연결)
+  String fillSampleItems() {
     if (suppliers.isEmpty) return '거래처를 먼저 등록해 주세요.';
     final haveItems = items.map((x) => x.id).toSet();
-    final newItems = seedItems().where((x) => !haveItems.contains(x.id)).toList();
-    final haveCodes = barcodes.map((b) => b.code).toSet();
     final supIds = suppliers.map((x) => x.id).toSet();
-    final newCodes = [
-      for (final b in seedBarcodes())
-        if (!haveCodes.contains(b.code))
-          ItemBarcode(code: b.code, itemId: b.itemId, supplierId: supIds.contains(b.supplierId) ? b.supplierId : '', packQty: b.packQty),
+    final newItems = [
+      for (final x in seedItems())
+        if (!haveItems.contains(x.id)) x..supplierId = supIds.contains(x.supplierId) ? x.supplierId : '',
     ];
-    if (newItems.isEmpty && newCodes.isEmpty) return '예시 품목과 바코드가 이미 있어요.';
+    if (newItems.isEmpty) return '예시 품목이 이미 있어요.';
     items.addAll(newItems);
-    barcodes.addAll(newCodes);
-    _save((r) async {
-      await r.upsertItems(newItems);
-      for (final b in newCodes) {
-        await r.upsertBarcode(b);
-      }
-    });
+    _save((r) => r.upsertItems(newItems));
     notifyListeners();
-    return '예시 품목 ${newItems.length}개와 바코드 ${newCodes.length}개를 등록했어요.';
+    return '예시 품목 ${newItems.length}개를 등록했어요.';
   }
 
   /// ③ 예시로 채우기: 시연 메뉴 3개 (레시피에 쓰는 품목이 모두 있어야 추가) + 옵션·배달 용기 기본값
@@ -2731,7 +2747,7 @@ class AppState extends ChangeNotifier {
         if (!haveMenus.contains(m.id) && m.recipe.every((r) => haveIds.contains(r.itemId))) m,
     ];
     if (add.isEmpty) {
-      return menus.isNotEmpty ? '예시 메뉴가 이미 있어요.' : '예시 메뉴에 쓰는 품목이 없어요. ② 바코드를 예시로 먼저 채워 주세요.';
+      return menus.isNotEmpty ? '예시 메뉴가 이미 있어요.' : '예시 메뉴에 쓰는 품목이 없어요. ② 재고 품목을 예시로 먼저 채워 주세요.';
     }
     menus.addAll(add);
     _save((r) => r.upsertMenus(add));
@@ -2753,7 +2769,7 @@ class AppState extends ChangeNotifier {
     return '예시 메뉴 ${add.length}개를 등록했어요: ${add.map((m) => m.name).join(', ')}';
   }
 
-  /// 시연 데이터 불러오기: 예시 품목·거래처·메뉴·바코드·옵션으로 채움 (기존 데이터는 지워짐)
+  /// 시연 데이터 불러오기: 예시 품목·거래처·메뉴·옵션으로 채움 (기존 데이터는 지워짐)
   void loadDemo() {
     _resetAll();
     _clearPhotos();
@@ -2761,7 +2777,6 @@ class AppState extends ChangeNotifier {
     items = d.items;
     suppliers = d.suppliers;
     menus = d.menus;
-    barcodes = d.barcodes;
     optionRules = {...d.optionRules};
     deliveryPackItemId = d.deliveryPackItemId;
     deliveryPackBasis = d.deliveryPackBasis;
@@ -2771,7 +2786,7 @@ class AppState extends ChangeNotifier {
       items: items,
       menus: menus,
       suppliers: suppliers,
-      supplierOfItem: {for (final b in barcodes) if (b.supplierId.isNotEmpty) b.itemId: b.supplierId},
+      supplierOfItem: {for (final x in items) if (x.supplierId.isNotEmpty) x.id: x.supplierId},
       deliveryPackItemId: deliveryPackItemId,
     );
     history.addAll(rec.history);
@@ -2814,7 +2829,6 @@ class AppState extends ChangeNotifier {
     suppliers = [];
     menus = [];
     favorites = [...defaultFavorites];
-    barcodes = [];
     optionRules = {};
     intakeStep = 0;
     selectedItemId = null;

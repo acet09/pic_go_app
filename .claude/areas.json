@@ -1,0 +1,41 @@
+{
+  "_설명": "2인 개발 영역 표. Claude가 상대 영역 파일을 고치려 하면 경고만 합니다(막지 않음). 각 PC에서 한 번만: git config picgo.role back (정용성) / git config picgo.role front (장현건)",
+  "roles": {
+    "front": "프론트(장현건)",
+    "back": "백엔드(정용성)"
+  },
+  "areas": {
+    "front": [
+      "lib/screens/",
+      "lib/widgets/",
+      "lib/theme/",
+      "assets/",
+      "web/"
+    ],
+    "back": [
+      "lib/services/",
+      "lib/models/",
+      "lib/firebase_options.dart",
+      "lib/secrets.dart",
+      "pos/",
+      "firebase.json",
+      "firestore.rules",
+      "firestore.indexes.json",
+      ".firebaserc"
+    ],
+    "shared": [
+      "lib/state/",
+      "lib/main.dart",
+      "pubspec.yaml",
+      "pubspec.lock",
+      "android/",
+      "ios/",
+      "test/"
+    ]
+  },
+  "messages": {
+    "other": "⚠ 영역 경고: {file} 은(는) {owner} 영역이에요. 고치기 전에 상대에게 먼저 알려 주세요.",
+    "shared": "ℹ 공동 영역: {file} 은(는) 둘이 같이 쓰는 파일이에요. 고친 내용을 서로 알려 주세요.",
+    "norole": "ℹ 이 PC의 역할이 아직 없어요. 터미널에서 git config picgo.role back (또는 front) 을 한 번 실행해 주세요. ({file} 은(는) {owner} 영역)"
+  }
+}

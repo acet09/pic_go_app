@@ -43,39 +43,17 @@ class ReceiptLine {
   String get specText => [spec, if (unitLabel.isNotEmpty && spec != unitLabel) unitLabel].where((e) => e.isNotEmpty).join('/');
 }
 
-/// 사진 속 바코드 대조 한 건
-/// verdict: 'match' 명세표 품목과 일치 · 'notOnInvoice' 등록된 바코드지만 명세표에 없음 · 'unregistered' 등록 안 된 바코드
-class BarcodeCheck {
-  BarcodeCheck({required this.code, required this.verdict, this.itemName = '', this.added = ''});
-  final String code;
-  final String verdict;
-  final String itemName;
-  final String added; // 실물 수량에 더한 양 ("바질 +100g")
-}
-
 /// 입고명세표 (HTML의 data.receipt)
+/// 12/11: 바코드 검수 삭제. 실물 검수는 원탭 확인만 쓴다.
 class Receipt {
   // 모든 값은 명세표 인식(OCR) 결과로만 채운다. 처음에는 비어 있음 (예시값·이전 기록 남기지 않기)
   String id = '';
   String date = '';
   String supplier = '';
   List<ReceiptLine> lines = [];
-  String method = 'manual'; // barcode(바코드), manual(원탭 확인)
 
   String excess = 'accept'; // 초과 입고: accept(수령), return(반품)
   String note = '';
-
-  /// 바코드 스캔 결과: 품목ID → 스캔해서 들어온 수량(품목 기본단위)
-  Map<String, double> scanned = {};
-
-  /// 바코드 스캔 횟수 (화면 표시용)
-  int scanCount = 0;
-
-  /// 바코드 번호별 스캔 횟수 (잘못 등록된 바코드를 다른 품목으로 바꿀 때 수량을 옮기려고)
-  Map<String, int> codeCount = {};
-
-  /// 실물 사진으로 읽은 바코드와 등록 바코드 대조 결과 (최근 것이 앞)
-  List<BarcodeCheck> photoChecks = [];
 
   /// 재고에 반영할 수량(명세표 단위). 부족하면 실물만큼, 초과면 수령/반품 선택에 따름
   int acceptedOf(ReceiptLine l) {
@@ -180,7 +158,8 @@ class ChatMessage {
   final String? detail;
 
   /// 답변 출처 표시: 'ai' = AI 답변, 'data' = 내 데이터 조회, 'offline' = AI 미연결, 'fail' = AI 답변 실패,
-  /// 'nodata' = 답할 데이터 없음, 'unverified' = AI 답에 데이터에 없는 숫자가 있어 숨김
+  /// 'nodata' = 답할 데이터 없음, 'unverified' = AI 답에 데이터에 없는 숫자·품목이나 하지 않은 일이 있어 숨김,
+  /// 'offtopic' = 재고·매장과 관련 없는 질문이라 답하지 않음
   final String? source;
 
   /// 답변 아래 버튼: 'restock' = [재입고 문자 만들기], 'proposal' = [적용][취소]

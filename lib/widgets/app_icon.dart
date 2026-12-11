@@ -11,7 +11,6 @@ const Map<String, String> _paths = {
   'file': '<path d="M7 2h7l5 5v15H5V2h2ZM14 2v6h5M8 13h8M8 17h8"/>',
   'bot': '<rect x="4" y="7" width="16" height="14" rx="3"/><path d="M12 3v4M9 14h.01M15 14h.01M8 18h8M2 12h2m16 0h2"/>',
   'camera': '<path d="M4 7h3l2-3h6l2 3h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/>',
-  'barcode': '<path d="M3 7V4h3M18 4h3v3M21 17v3h-3M6 20H3v-3M7 9v6m3-6v6m3-6v6m3-6v6"/>',
   'check': '<path d="m5 12 4 4L19 6"/>',
   'checkcircle': '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
   'alert': '<path d="m10.3 3.6-8.5 14.7A2 2 0 0 0 3.5 21h17a2 2 0 0 0 1.7-2.7L13.7 3.6a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4m0 4h.01"/>',

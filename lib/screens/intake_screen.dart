@@ -1,22 +1,18 @@
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../models/business.dart' show BarcodeCheck, ReceiptLine;
+import '../models/business.dart' show ReceiptLine;
 import '../models/item.dart' show ExpectedDelivery;
 import '../services/llm_service.dart';
 import '../state/app_state.dart';
 import '../theme/app_colors.dart';
 import '../widgets/app_icon.dart';
-import '../widgets/barcode_form.dart';
-import '../widgets/barcode_image.dart';
 import '../widgets/common.dart';
 import '../widgets/form_parts.dart';
 import '../widgets/image_pick.dart';
 import '../widgets/live_camera.dart';
-import 'barcode_scan_screen.dart';
 import 'camera_capture_screen.dart';
 import 'cost_screen.dart' show signedPct;
 import 'report_screen.dart';
@@ -336,27 +332,13 @@ class IntakeScreen extends StatelessWidget {
     ];
   }
 
-  // 3단계: 실물 검수 (명세표 품목마다)
+  // 3단계: 실물 검수 (명세표 품목마다). 12/11 바코드 검수 삭제: 원탭 확인만
   List<Widget> _step2(BuildContext context, AppState s) {
     final r = s.receipt;
-    const methods = [('barcode', '바코드'), ('manual', '원탭 확인')];
     final active = [for (final (i, l) in r.lines.indexed) if (!l.excluded) (i, l)];
     return [
-      const SmallTitle('실물 검수 방법'),
-      Row(
-        children: [
-          for (final (i, (key, name)) in methods.indexed) ...[
-            if (i > 0) const SizedBox(width: 8),
-            Expanded(child: _MethodOption(label: name, selected: r.method == key, onTap: () => s.setMethod(key))),
-          ],
-        ],
-      ),
-      const SizedBox(height: 14),
-      if (r.method == 'barcode') ...[const _BarcodeScanCard(), const SizedBox(height: 10)],
-      if (r.method == 'manual') ...[
-        AppButton(label: '모두 명세표 수량대로 확인', secondary: true, full: true, onPressed: s.confirmAllLines),
-        const SizedBox(height: 10),
-      ],
+      AppButton(label: '모두 명세표 수량대로 확인', secondary: true, full: true, onPressed: s.confirmAllLines),
+      const SizedBox(height: 10),
       AppCard(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -364,7 +346,7 @@ class IntakeScreen extends StatelessWidget {
             SmallTitle('실물 확인 수량 (${active.length}개 품목)'),
             for (final (n, (i, l)) in active.indexed) ...[
               if (n > 0) const HLine(),
-              _LineActualRow(index: i, line: l, oneTap: r.method == 'manual'),
+              _LineActualRow(index: i, line: l),
               if (l.perPack == null && s.canAutoWeight(l)) _AutoWeightRow(index: i, line: l),
             ],
           ],
@@ -792,174 +774,6 @@ class _ManualIntakeEditorState extends State<_ManualIntakeEditor> {
   }
 }
 
-/// 3단계 바코드 검수 칸: 스캔 시작 버튼 + 지금까지 읽은 결과
-class _BarcodeScanCard extends StatelessWidget {
-  const _BarcodeScanCard();
-
-  /// 사진을 찍거나 불러와 바코드를 읽고, 등록된 바코드·명세표 품목과 대조 (지금은 화면에서 쓰지 않음)
-  // ignore: unused_element
-  Future<void> _checkPhoto(BuildContext context, {required bool camera}) async {
-    final s = context.read<AppState>();
-    String? path;
-    if (camera) {
-      path = await Navigator.of(context).push<String>(
-        MaterialPageRoute(builder: (_) => const CameraCaptureScreen(title: '바코드 사진 대조')),
-      );
-    } else {
-      try {
-        path = await pickImageFile();
-      } catch (e) {
-        if (context.mounted) toast(context, '사진을 열지 못했어요. ($e)');
-        return;
-      }
-    }
-    if (path == null || !context.mounted) return;
-    List<String> codes;
-    try {
-      codes = await readBarcodesFromImage(path);
-    } catch (e) {
-      if (context.mounted) toast(context, '바코드를 읽지 못했어요. ($e)');
-      return;
-    }
-    if (!context.mounted) return;
-    if (codes.isEmpty) {
-      toast(context, '사진에서 바코드를 찾지 못했어요.');
-      return;
-    }
-    final res = s.checkPhotoBarcodes(codes);
-    final ok = res.where((c) => c.verdict == 'match').length;
-    toast(context, '바코드 ${res.length}개 · 일치 $ok개${res.length > ok ? ' · 확인 필요 ${res.length - ok}개' : ''}');
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final s = context.watch<AppState>();
-    final r = s.receipt;
-    // 명세표에 없는 품목은 따로 표시만 (재고 반영은 하지 않음)
-    final onReceipt = {for (final l in r.lines) if (l.itemId != null) l.itemId!};
-    final extra = r.scanned.entries.where((e) => !onReceipt.contains(e.key)).toList();
-    return AppCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(children: [
-            const Expanded(child: Text('바코드 스캔', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14))),
-            AppBadge(r.scanCount == 0 ? '스캔 전' : '${r.scanCount}회 스캔', type: r.scanCount == 0 ? BadgeType.gray : BadgeType.green),
-          ]),
-          if (extra.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            NoticeBox(
-              '명세표에 없는 품목: ${extra.map((e) => '${s.itemById(e.key)?.name ?? e.key} ${fmt(e.value)}${s.itemById(e.key)?.unit ?? ''}').join(', ')}',
-              type: NoticeType.info,
-            ),
-          ],
-          // 바코드를 잘못 등록했을 수 있음: 명세표에 없는 품목으로 찍혔거나, 남는 품목과 안 찍힌 품목이 함께 있음
-          if (s.suspectCodes.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            NoticeBox(
-              '바코드를 잘못 등록했을 수 있어요. '
-              '${s.unscannedLines.isEmpty ? '' : '아직 안 찍힌 품목: ${s.unscannedLines.map((l) => s.itemById(l.itemId!)?.name ?? l.name).join(', ')}. '}'
-              '아래 ‘확인 필요’ 바코드의 [바꾸기]를 눌러 맞는 품목을 골라 주세요.',
-              type: NoticeType.warn,
-            ),
-          ],
-          if (r.codeCount.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            const Text('스캔한 바코드', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
-            const SizedBox(height: 4),
-            for (final e in r.codeCount.entries) _ScannedCodeRow(code: e.key, count: e.value, suspect: s.suspectCodes.contains(e.key)),
-          ],
-          const SizedBox(height: 12),
-          AppButton(
-            label: r.scanCount == 0 ? '바코드 스캔 시작' : '이어서 스캔',
-            full: true,
-            icon: const Icon(Icons.qr_code_scanner, size: 16),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const BarcodeScanScreen(title: '입고 바코드 스캔', continuous: true)),
-            ),
-          ),
-          // [사진 찍어 대조]·[사진 불러와 대조]는 개발 중 시험용이라 화면에서 뺌 (바코드 스캔만 사용).
-          // 다시 쓰려면 _checkPhoto(context, camera: true/false)를 부르는 버튼을 여기에 넣으면 됨.
-          if (r.photoChecks.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            const Text('사진 바코드 대조', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
-            const SizedBox(height: 6),
-            for (final c in r.photoChecks.take(10)) _CheckLine(check: c),
-          ],
-          // 명세표 품목별: 바코드로 확인했는지
-          if (r.scanCount > 0 || r.photoChecks.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            const Text('명세표 품목별 바코드 확인', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
-            const SizedBox(height: 6),
-            for (final l in r.activeLines)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 3),
-                child: Row(children: [
-                  Expanded(child: Text(s.itemById(l.itemId ?? '')?.name ?? l.name, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700))),
-                  if (l.itemId != null && (r.scanned[l.itemId!] ?? 0) > 0)
-                    AppBadge('일치 · 실물 ${l.actual}${l.unitText}', type: l.actual == l.expected ? BadgeType.green : BadgeType.yellow)
-                  else if (l.itemId != null && s.barcodesOf(l.itemId!).isEmpty)
-                    const AppBadge('바코드 미등록', type: BadgeType.gray)
-                  else
-                    const AppBadge('아직 확인 안 됨', type: BadgeType.gray),
-                ]),
-              ),
-          ],
-          if (r.scanCount > 0) ...[
-            const SizedBox(height: 8),
-            AppButton(
-              label: '스캔 결과 지우기',
-              secondary: true,
-              full: true,
-              onPressed: () async {
-                final ok = await confirmDialog(context, '스캔한 수량을 모두 지우고 처음부터 셀까요?');
-                if (ok) s.resetIntakeScan();
-              },
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-/// 스캔한 바코드 한 줄: 번호 끝자리 → 품목 ×횟수, [바꾸기] (잘못 등록한 바코드를 그 자리에서 고침)
-class _ScannedCodeRow extends StatelessWidget {
-  const _ScannedCodeRow({required this.code, required this.count, required this.suspect});
-  final String code;
-  final int count;
-  final bool suspect;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = context.watch<AppState>();
-    final b = s.barcodeFor(code);
-    final item = b == null ? null : s.itemById(b.itemId);
-    final tail = code.substring(math.max(0, code.length - 4));
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Row(children: [
-        Expanded(
-          child: Text('…$tail → ${item?.name ?? '-'} · $count회',
-              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: suspect ? AppColors.red : AppColors.ink)),
-        ),
-        if (suspect) const AppBadge('확인 필요', type: BadgeType.red),
-        TextButton(
-          onPressed: b == null
-              ? null
-              : () async {
-                  final id = await pickItemForBarcode(context, code);
-                  if (id == null || id.isEmpty || !context.mounted) return;
-                  final err = s.reassignBarcode(code, id);
-                  toast(context, err ?? '바코드 …$tail 을(를) ‘${s.itemById(id)?.name ?? ''}’(으)로 바꾸고 이번 입고 수량도 옮겼어요.');
-                },
-          child: const Text('바꾸기', style: TextStyle(fontSize: 12.5)),
-        ),
-      ]),
-    );
-  }
-}
-
 /// 명세표 품목을 우리 매장 품목으로 추가 (이름·단위 미리 채움). 이번 입고 수량은 승인할 때 들어감
 Future<void> quickAddFromLine(BuildContext context, ReceiptLine l) async {
   final s = context.read<AppState>();
@@ -1159,11 +973,10 @@ class _LineEditor extends StatelessWidget {
           const SizedBox(height: 6),
           _AutoWeightRow(index: index, line: l),
         ],
-        // 등록된 품목: 바코드 등록 상태 + 덤 표시
+        // 등록된 품목: 덤 표시
         if (!l.excluded && item != null) ...[
           const SizedBox(height: 4),
           Row(children: [
-            _LineBarcodeChip(line: l),
             const Spacer(),
             if (l.free) ...[
               const AppBadge('덤·서비스 0원', type: BadgeType.blue),
@@ -1182,7 +995,6 @@ class _LineEditor extends StatelessWidget {
             full: true,
             onPressed: () async {
               final err = s.registerLineAsItem(index);
-              // 바코드는 따로 등록하지 않아도 됨: 검수에서 처음 찍을 때 품목을 고르면 그때 등록
               toast(context, err ?? '‘${l.name}’ 품목을 등록했어요.');
             },
           ),
@@ -1229,77 +1041,6 @@ class _UnitDropdown extends StatelessWidget {
         ),
       ),
     );
-  }
-}
-
-/// 사진 바코드 대조 한 줄: 번호 · 결과 (미등록이면 [등록])
-class _CheckLine extends StatelessWidget {
-  const _CheckLine({required this.check});
-  final BarcodeCheck check;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = check;
-    final (icon, color, text) = switch (c.verdict) {
-      'match' => (Icons.check_circle, AppColors.teal, '${c.itemName} · 명세표 품목과 일치${c.added.isEmpty ? '' : ' (${c.added})'}'),
-      'notOnInvoice' => (Icons.error, AppColors.red, '${c.itemName} · 등록된 바코드지만 명세표에 없음'),
-      _ => (Icons.help, AppColors.warn, '등록되지 않은 바코드'),
-    };
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(children: [
-        Icon(icon, size: 20, color: color),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(text, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: color)),
-            Text(c.code, style: const TextStyle(fontSize: 11, color: AppColors.muted, letterSpacing: 0.5)),
-          ]),
-        ),
-        if (c.verdict == 'unregistered')
-          TextButton(
-            onPressed: () async {
-              final saved = await showBarcodeForm(context, code: c.code);
-              if (!saved || !context.mounted) return;
-              final again = context.read<AppState>().checkPhotoBarcodes([c.code]);
-              toast(context, again.first.verdict == 'match' ? '등록하고 대조했어요: 일치' : '바코드를 등록했어요.');
-            },
-            child: const Text('등록', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
-          ),
-      ]),
-    );
-  }
-}
-
-/// 명세표 품목 바코드 등록: 카메라로 찍어 번호 확인 → 이 품목에 등록 (1번 스캔 = 명세표 1단위)
-Future<void> registerLineBarcode(BuildContext context, ReceiptLine l) async {
-  final s = context.read<AppState>();
-  final id = l.itemId;
-  if (id == null) return;
-  final name = s.itemById(id)?.name ?? l.name;
-  final code = await Navigator.of(context).push<String>(
-    MaterialPageRoute(builder: (_) => BarcodeScanScreen(title: '‘$name’ 바코드 등록')),
-  );
-  if (code == null || !context.mounted) return;
-  final err = s.addBarcodeForLine(l, code);
-  toast(context, err ?? '‘$name’ 바코드를 등록했어요. (1번 스캔 = 1${l.unitText})');
-}
-
-/// 2단계 품목 줄: 바코드 등록됨(번호 끝자리) / [바코드 등록] 버튼
-class _LineBarcodeChip extends StatelessWidget {
-  const _LineBarcodeChip({required this.line});
-  final ReceiptLine line;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = context.watch<AppState>();
-    final codes = s.barcodesOf(line.itemId ?? '');
-    if (codes.isNotEmpty) {
-      final c = codes.first.code;
-      return AppBadge('바코드 ✓ …${c.substring(math.max(0, c.length - 4))}${codes.length > 1 ? ' 외 ${codes.length - 1}' : ''}', type: BadgeType.green);
-    }
-    // 바코드는 선택 사항: 등록 버튼을 줄마다 보여 주지 않음 (검수 스캔 중 처음 찍을 때 품목을 고르면 등록)
-    return const SizedBox.shrink();
   }
 }
 
@@ -1362,12 +1103,11 @@ class _AutoWeightRowState extends State<_AutoWeightRow> {
   }
 }
 
-/// 3단계 품목 한 줄: 실물 수량 (원탭 확인이면 [확인] 버튼) + 사진 + 일치 여부
+/// 3단계 품목 한 줄: 실물 수량 + 원탭 [확인] 버튼 + 사진 + 일치 여부
 class _LineActualRow extends StatelessWidget {
-  const _LineActualRow({required this.index, required this.line, required this.oneTap});
+  const _LineActualRow({required this.index, required this.line});
   final int index;
   final ReceiptLine line;
-  final bool oneTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1390,17 +1130,15 @@ class _LineActualRow extends StatelessWidget {
         ),
         _PhotoSlotButton(slot: 'line_$index', label: name),
         const SizedBox(width: 6),
-        if (oneTap) ...[
-          SizedBox(
-            height: 34,
-            child: FilledButton(
-              onPressed: d == 0 ? null : () => s.confirmLine(index),
-              style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10)),
-              child: Text(d == 0 ? '✓' : '확인', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
-            ),
+        SizedBox(
+          height: 34,
+          child: FilledButton(
+            onPressed: d == 0 ? null : () => s.confirmLine(index),
+            style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10)),
+            child: Text(d == 0 ? '✓' : '확인', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
           ),
-          const SizedBox(width: 6),
-        ],
+        ),
+        const SizedBox(width: 6),
         QtyInput(
           key: ValueKey('a-$index-${l.actual}'),
           initial: l.actual < 0 ? '' : '${l.actual}',
@@ -1409,34 +1147,6 @@ class _LineActualRow extends StatelessWidget {
           onDone: s.refresh,
         ),
       ]),
-    );
-  }
-}
-
-/// 검수 방법 선택 버튼 (.method-option)
-class _MethodOption extends StatelessWidget {
-  const _MethodOption({required this.label, required this.selected, required this.onTap});
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = selected ? AppColors.blue : const Color(0xFF677991);
-    return Material(
-      color: selected ? const Color(0xFFEFF4FF) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(13),
-        side: BorderSide(color: selected ? AppColors.blue : const Color(0xFFE1E7F0), width: selected ? 1.6 : 1),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(13),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 5),
-          child: Center(child: Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: color))),
-        ),
-      ),
     );
   }
 }

@@ -320,7 +320,7 @@ class _WithdrawScreenState extends State<WithdrawScreen> {
       children: [
         const NoticeBox(
           '탈퇴하면 아래 정보가 모두 지워지고 되돌릴 수 없어요.\n'
-          '· 품목·재고, 거래처, 메뉴·레시피, 바코드, 옵션 규칙\n'
+          '· 품목·재고, 거래처, 메뉴·레시피, 옵션 규칙\n'
           '· 회원정보(아이디·업체명·전화번호·이메일)\n'
           '같은 아이디로 다시 가입할 수 있어요.',
           type: NoticeType.danger,

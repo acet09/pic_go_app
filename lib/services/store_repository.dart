@@ -1,6 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
-import '../models/barcode.dart';
 import '../models/business.dart';
 import '../models/item.dart';
 
@@ -11,7 +10,6 @@ class StoreData {
     required this.suppliers,
     required this.menus,
     required this.favorites,
-    this.barcodes = const [],
     this.optionRules = const {},
     this.processedOrders = const {},
     this.deliveryPackItemId = '',
@@ -31,7 +29,6 @@ class StoreData {
   final Map<String, String> optionRules; // 옵션명 → 차감하지 않을 품목ID
   final Set<String> processedOrders; // 이미 재고에 반영한 '주문기준일자|주문번호'
   final List<Item> items;
-  final List<ItemBarcode> barcodes;
   final List<Supplier> suppliers;
   final List<SaleMenu> menus;
   final List<String> favorites;
@@ -41,9 +38,9 @@ class StoreData {
 ///
 /// 위치 (ERD v0.6 기준, 모든 데이터는 회원ID 아래에 묶임)
 ///   users/{회원ID}/거래처/{거래처ID}
-///   users/{회원ID}/품목/{품목ID}      ← 현재재고도 함께 저장 (ERD '재고' 테이블은 다음 단계에서 분리)
+///   users/{회원ID}/품목/{품목ID}      ← 현재재고·거래처ID도 함께 저장 (ERD '재고' 테이블은 다음 단계에서 분리)
 ///   users/{회원ID}/메뉴/{메뉴ID}      ← POS상품명, 레시피(재료 목록) 포함
-///   users/{회원ID}/바코드/{바코드번호} ← 품목ID, 거래처ID, 포장수량 (바코드 번호로 바로 찾기)
+///   (12/11 바코드 기능 삭제: 예전 users/{회원ID}/바코드 문서는 불러올 때 한 번 정리하고 지움)
 ///   users/{회원ID}/옵션규칙/{옵션명}  ← 제외품목ID ("양파 빼기" → 양파는 차감하지 않음)
 ///   users/{회원ID}/주문/{주문ID}      ← 웹 POS 주문 (상태: 접수 → 처리됨 / 재고부족)
 ///   users/{회원ID} 문서의 '자주쓰는메뉴', '처리된주문' 필드
@@ -56,7 +53,8 @@ class StoreRepository {
   CollectionReference<Map<String, dynamic>> get _suppliers => _user.collection('거래처');
   CollectionReference<Map<String, dynamic>> get _items => _user.collection('품목');
   CollectionReference<Map<String, dynamic>> get _menus => _user.collection('메뉴');
-  CollectionReference<Map<String, dynamic>> get _barcodes => _user.collection('바코드');
+  /// 예전 바코드 컬렉션 (12/11 기능 삭제). 남은 문서를 정리할 때만 씀
+  CollectionReference<Map<String, dynamic>> get _oldBarcodes => _user.collection('바코드');
   CollectionReference<Map<String, dynamic>> get _optionRules => _user.collection('옵션규칙');
   CollectionReference<Map<String, dynamic>> get _history => _user.collection('재고이력');
   CollectionReference<Map<String, dynamic>> get _intakes => _user.collection('입고기록');
@@ -69,7 +67,7 @@ class StoreRepository {
 
   /// 불러오기. 처음 로그인한 회원이면 [defaults](예시 데이터)를 저장하고 그대로 돌려준다.
   Future<StoreData> loadOrSeed(StoreData defaults) async {
-    final results = await Future.wait([_user.get(), _suppliers.get(), _items.get(), _menus.get(), _barcodes.get(), _optionRules.get()]);
+    final results = await Future.wait([_user.get(), _suppliers.get(), _items.get(), _menus.get(), _oldBarcodes.get(), _optionRules.get()]);
     final userDoc = results[0] as DocumentSnapshot<Map<String, dynamic>>;
     final seeded = userDoc.data()?['매장데이터생성'] == true;
     if (!seeded) {
@@ -77,18 +75,28 @@ class StoreRepository {
       return defaults;
     }
     final favorites = (userDoc.data()?['자주쓰는메뉴'] as List?)?.cast<String>();
-    var barcodes = [for (final d in (results[4] as QuerySnapshot<Map<String, dynamic>>).docs) _barcodeFrom(d)];
-    // 바코드 기능 이전에 가입한 회원: 시연용 기본 바코드를 한 번만 넣어 준다
-    if (userDoc.data()?['바코드기본생성'] != true) {
-      final batch = _db.batch();
-      final have = {for (final b in barcodes) b.code};
-      final add = defaults.barcodes.where((b) => !have.contains(b.code)).toList();
-      for (final b in add) {
-        batch.set(_barcodes.doc(b.code), _barcodeTo(b));
+    final items = [for (final d in (results[2] as QuerySnapshot<Map<String, dynamic>>).docs) _itemFrom(d)];
+    // 12/11 바코드 기능 삭제: 예전 바코드에 붙어 있던 거래처를 품목으로 한 번만 옮기고, 바코드 문서는 지운다
+    final oldBarcodes = (results[4] as QuerySnapshot<Map<String, dynamic>>).docs;
+    if (oldBarcodes.isNotEmpty) {
+      final supOf = <String, String>{};
+      for (final d in oldBarcodes) {
+        final itemId = (d.data()['품목ID'] ?? '') as String;
+        final supId = (d.data()['거래처ID'] ?? '') as String;
+        if (itemId.isNotEmpty && supId.isNotEmpty) supOf.putIfAbsent(itemId, () => supId);
       }
-      batch.set(_user, {'바코드기본생성': true}, SetOptions(merge: true));
+      final batch = _db.batch();
+      for (final x in items) {
+        final sup = supOf[x.id];
+        if (x.supplierId.isEmpty && sup != null) {
+          x.supplierId = sup;
+          batch.set(_items.doc(x.id), {'거래처ID': sup}, SetOptions(merge: true));
+        }
+      }
+      for (final d in oldBarcodes) {
+        batch.delete(d.reference);
+      }
       await batch.commit();
-      barcodes = [...barcodes, ...add];
     }
     var optionRules = {
       for (final d in (results[5] as QuerySnapshot<Map<String, dynamic>>).docs)
@@ -106,9 +114,8 @@ class StoreRepository {
     return StoreData(
       optionRules: optionRules,
       processedOrders: processed,
-      barcodes: barcodes,
       suppliers: [for (final d in (results[1] as QuerySnapshot<Map<String, dynamic>>).docs) _supplierFrom(d)],
-      items: [for (final d in (results[2] as QuerySnapshot<Map<String, dynamic>>).docs) _itemFrom(d)],
+      items: items,
       menus: [for (final d in (results[3] as QuerySnapshot<Map<String, dynamic>>).docs) _menuFrom(d)],
       favorites: favorites ?? defaults.favorites,
       // 예전 회원: 설정이 없으면 'container' 품목이 있을 때만 그 품목을 배달 용기로
@@ -143,7 +150,7 @@ class StoreRepository {
   /// 전체 덮어쓰기 (처음 생성, 데이터 초기화). 재고이력·입고기록도 비움
   Future<void> replaceAll(StoreData data) async {
     await clearRecords();
-    final old = await Future.wait([_suppliers.get(), _items.get(), _menus.get(), _barcodes.get(), _optionRules.get()]);
+    final old = await Future.wait([_suppliers.get(), _items.get(), _menus.get(), _oldBarcodes.get(), _optionRules.get()]);
     final batch = _db.batch();
     for (final snap in old) {
       for (final d in snap.docs) {
@@ -159,15 +166,11 @@ class StoreRepository {
     for (final m in data.menus) {
       batch.set(_menus.doc(m.id), _menuTo(m));
     }
-    for (final b in data.barcodes) {
-      batch.set(_barcodes.doc(b.code), _barcodeTo(b));
-    }
     data.optionRules.forEach((name, itemId) => batch.set(_optionRules.doc(_optionDocId(name)), {'옵션명': name, '제외품목ID': itemId}));
     batch.set(
       _user,
       {
         '매장데이터생성': true,
-        '바코드기본생성': true,
         '옵션규칙기본생성': true,
         '자주쓰는메뉴': data.favorites,
         '처리된주문': data.processedOrders.toList(),
@@ -222,16 +225,6 @@ class StoreRepository {
   }
 
   Future<void> deleteMenu(String id) => _menus.doc(id).delete();
-
-  Future<void> upsertBarcode(ItemBarcode b) => _barcodes.doc(b.code).set(_barcodeTo(b));
-
-  Future<void> deleteBarcodes(Iterable<String> codes) async {
-    final batch = _db.batch();
-    for (final c in codes) {
-      batch.delete(_barcodes.doc(c));
-    }
-    await batch.commit();
-  }
 
   Future<void> setOptionRule(String option, String itemId) =>
       _optionRules.doc(_optionDocId(option)).set({'옵션명': option, '제외품목ID': itemId});
@@ -429,6 +422,7 @@ class StoreRepository {
         '단가원': x.unitCost,
         '이전단가원': x.prevCost,
         '단가변경일': x.costChangedAt,
+        '거래처ID': x.supplierId,
       };
 
   static double _num(Object? v, [double fallback = 0]) => v is num ? v.toDouble() : fallback;
@@ -452,23 +446,7 @@ class StoreRepository {
       unitCost: m['단가원'] is num ? (m['단가원'] as num).toDouble() : null,
       prevCost: m['이전단가원'] is num ? (m['이전단가원'] as num).toDouble() : null,
       costChangedAt: (m['단가변경일'] ?? '') as String,
-    );
-  }
-
-  static Map<String, dynamic> _barcodeTo(ItemBarcode b) => {
-        '바코드': b.code,
-        '품목ID': b.itemId,
-        '거래처ID': b.supplierId,
-        '포장수량': b.packQty,
-      };
-
-  static ItemBarcode _barcodeFrom(QueryDocumentSnapshot<Map<String, dynamic>> d) {
-    final m = d.data();
-    return ItemBarcode(
-      code: d.id,
-      itemId: (m['품목ID'] ?? '') as String,
       supplierId: (m['거래처ID'] ?? '') as String,
-      packQty: _num(m['포장수량'], 1),
     );
   }
 

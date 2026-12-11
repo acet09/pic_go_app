@@ -96,10 +96,10 @@ class SettingsScreen extends StatelessWidget {
         quick('ai'),
       ]),
       ('계정·앱', Icons.manage_accounts_rounded, [
-        ('초기 등록 (거래처·바코드·메뉴)', Icons.flag_rounded, () => _open(context, const SetupPage())),
+        ('초기 등록 (거래처·품목·메뉴)', Icons.flag_rounded, () => _open(context, const SetupPage())),
         ('개인정보 수정', Icons.person_rounded, () => _open(context, const AccountScreen())),
         ('시연 데이터 불러오기', Icons.playlist_add_check_rounded, () async {
-          final ok = await confirmDialog(context, '예시 품목·거래처·메뉴·바코드로 채울까요?\n지금 데이터는 지워져요.');
+          final ok = await confirmDialog(context, '예시 품목·거래처·메뉴로 채울까요?\n지금 데이터는 지워져요.');
           if (!ok || !context.mounted) return;
           context.read<AppState>().loadDemo();
           Navigator.popUntil(context, (r) => r.isFirst);
@@ -254,13 +254,16 @@ class SuppliersScreen extends StatelessWidget {
 
 /// 거래처 등록·수정 페이지. supplierId가 없으면 새 거래처 등록, 있으면 그 거래처 수정
 class SupplierEditScreen extends StatefulWidget {
-  const SupplierEditScreen({super.key, this.supplierId, this.initialName = '', this.initialBiz = '', this.backLabel = '거래처 관리'});
+  const SupplierEditScreen({super.key, this.supplierId, this.initialName = '', this.initialBiz = '', this.backLabel = '거래처 관리', this.notice});
   final String? supplierId;
 
   /// 새 거래처: 명세표에서 읽은 값 미리 채우기
   final String initialName;
   final String initialBiz;
   final String backLabel;
+
+  /// 맨 위 안내 문구 (없으면 기본 문구). 초기 등록 [촬영으로 등록]에서 "명세서에서 읽었어요…"
+  final String? notice;
 
   @override
   State<SupplierEditScreen> createState() => _SupplierEditScreenState();
@@ -342,7 +345,7 @@ class _SupplierEditScreenState extends State<SupplierEditScreen> {
       // 등록 / 수정 화면을 헷갈리지 않도록 맨 위에 표시
       _ModeBanner(
         isNew: _isNew,
-        text: _isNew ? '새 거래처를 등록하는 화면이에요.' : '‘$_originalName’ 정보를 수정하는 화면이에요.',
+        text: widget.notice ?? (_isNew ? '새 거래처를 등록하는 화면이에요.' : '‘$_originalName’ 정보를 수정하는 화면이에요.'),
       ),
       const SizedBox(height: 14),
       AppCard(
@@ -403,7 +406,6 @@ class _ModeBanner extends StatelessWidget {
   }
 }
 
-/// 품목·바코드 관리
 /// 매장 설정 맨 위: 로그인한 업체명 + 로그인 중. 누르면 회원정보 수정
 class _AccountCard extends StatelessWidget {
   const _AccountCard({required this.member});
