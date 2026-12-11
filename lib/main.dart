@@ -13,7 +13,7 @@ import 'services/notify_service.dart';
 import 'state/app_state.dart';
 import 'theme/app_colors.dart';
 import 'widgets/app_icon.dart';
-import 'widgets/form_parts.dart' show ShellScope;
+import 'widgets/form_parts.dart' show LeaveGuard, ShellScope;
 
 void main() {
   runApp(
@@ -126,8 +126,10 @@ class _MainShellState extends State<MainShell> {
       ),
       child: PopScope(
         canPop: false,
-        onPopInvokedWithResult: (didPop, _) {
+        onPopInvokedWithResult: (didPop, _) async {
           if (didPop) return;
+          // 위에 열린 화면이 없으면, 뒤로가기를 직접 처리하는 화면(명세서로 한 번에 입고)에 먼저 물어봄
+          if (!(MainShell.navKey.currentState?.canPop() ?? false) && await LeaveGuard.handleBack()) return;
           if (!MainShell.goBack(s)) SystemNavigator.pop();
         },
         child: Scaffold(
@@ -166,7 +168,9 @@ class _BottomNav extends StatelessWidget {
   /// 하단 '설정'으로 연 매장 설정 화면이 열려 있는지 (그동안 '설정' 칸을 파랗게)
   static final settingsOpen = ValueNotifier(false);
 
-  static void _openSettings() {
+  static Future<void> _openSettings() async {
+    if (MainShell.navKey.currentState == null || settingsOpen.value) return;
+    if (!await LeaveGuard.confirm()) return; // 명세서 등록 결과처럼 나가기 전에 물어볼 화면
     final nav = MainShell.navKey.currentState;
     if (nav == null || settingsOpen.value) return;
     nav.popUntil((r) => r.isFirst);
@@ -204,7 +208,11 @@ class _BottomNav extends StatelessWidget {
                       icon: icon,
                       label: label,
                       active: !inSettings && s.tab == tab,
-                      onTap: () {
+                      onTap: () async {
+                        // 명세서 등록 결과처럼 나가기 전에 물어볼 화면이 있으면 먼저 확인 ([계속 보기]면 그대로).
+                        // 지금 보고 있는 탭을 다시 누른 것(위에 열린 화면 없음)은 나가는 게 아니라서 묻지 않음
+                        final stay = tab == s.tab && !(MainShell.navKey.currentState?.canPop() ?? false);
+                        if (!stay && !await LeaveGuard.confirm(toTab: tab)) return;
                         // 새 화면이 열려 있으면 닫고 탭으로 이동
                         MainShell.navKey.currentState?.popUntil((r) => r.isFirst);
                         s.setTab(tab);

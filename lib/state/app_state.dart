@@ -2,10 +2,12 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../models/business.dart';
+import '../models/daily_price.dart';
 import '../models/demo_records.dart';
 import '../models/item.dart';
 import '../models/market.dart';
 import '../services/auth_service.dart' show Member;
+import '../services/daily_price_service.dart';
 import '../services/market_price_service.dart';
 import '../services/invoice_ocr.dart';
 import '../services/llm_service.dart';
@@ -150,6 +152,9 @@ class AppState extends ChangeNotifier {
   static const defaultFavorites = ['suppliers', 'recipe', 'items', 'ai'];
   List<String> favorites = [...defaultFavorites];
 
+  /// 품목별 최근 발주 수량 (오래된 것 → 최근, 최대 10개). 발주 화면 기본 수량에 씀
+  Map<String, List<double>> orderQtyLog = {};
+
   // ---------------- 로그인한 회원 (ERD 회원) ----------------
   Member? member;
 
@@ -229,6 +234,7 @@ class AppState extends ChangeNotifier {
       suppliers = data.suppliers;
       menus = data.menus;
       favorites = data.favorites;
+      orderQtyLog = {for (final e in data.orderQtyLog.entries) e.key: [...e.value]};
       optionRules = {...data.optionRules};
       expectedDeliveries = [...data.expected];
       dailySummary = data.dailySummary;
@@ -443,6 +449,8 @@ class AppState extends ChangeNotifier {
     ocrFailed = false;
     recipientConfirmed = false;
     supplierAutoAdded = false;
+    intakeAddedSupplierId = null;
+    intakeAddedItemIds = [];
     manualIntake = false;
     fromExpected = false;
     extraCharges = [];
@@ -591,7 +599,38 @@ class AppState extends ChangeNotifier {
     ];
     final list = expectedDeliveries;
     _save((r) => r.saveExpected(list));
+    _rememberOrderQty(lines);
     notifyListeners();
+  }
+
+  /// 발주한 수량을 품목별로 기억 (최근 10번)
+  void _rememberOrderQty(List<(Item, double)> lines) {
+    for (final (x, q) in lines) {
+      if (q <= 0) continue;
+      final log = [...?orderQtyLog[x.id], q];
+      orderQtyLog[x.id] = log.length > 10 ? log.sublist(log.length - 10) : log;
+    }
+    final map = {for (final e in orderQtyLog.entries) e.key: [...e.value]};
+    _save((r) => r.saveOrderQtyLog(map));
+  }
+
+  /// 평소 발주 수량: 최근 10번 중 가장 많이 쓴 수량 (같으면 최근 것). 기록이 없으면 null
+  double? usualOrderQty(Item x) {
+    final log = orderQtyLog[x.id];
+    if (log == null || log.isEmpty) return null;
+    final count = <double, int>{};
+    for (final q in log) {
+      count[q] = (count[q] ?? 0) + 1;
+    }
+    double? best;
+    var bestN = 0;
+    for (final q in log.reversed) {
+      if (count[q]! > bestN) {
+        best = q;
+        bestN = count[q]!;
+      }
+    }
+    return best;
   }
 
   /// [주문대로 입고]: 발주한 품목·수량을 채워 받은 수량 확인 화면으로. 문제가 있으면 안내 문구
@@ -784,6 +823,12 @@ class AppState extends ChangeNotifier {
   /// 마지막으로 시세를 불러오려 한 시각 (화면이 열릴 때마다 다시 부르지 않도록)
   DateTime? _marketTriedAt;
 
+  /// 일별 시세 흐름 (가락시장 정산 시세, 시세 품목 이름 → 며칠 치)
+  Map<String, PriceTrend> priceTrends = {};
+
+  /// 일별 시세 마지막 실패 사유 (성공이면 null)
+  String? trendError;
+
   /// 시세 불러오기. 3시간 안에 받아 둔 값이 있으면 다시 받지 않음 ([force]면 바로 다시)
   Future<void> loadMarket({bool force = false}) async {
     if (marketLoading) return;
@@ -792,6 +837,7 @@ class AppState extends ChangeNotifier {
     _marketTriedAt = DateTime.now();
     marketLoading = true;
     notifyListeners();
+    final trends = _loadTrends();
     try {
       final r = await MarketPriceService.load();
       // 실패했는데 저장된 값도 없으면, 화면에 있던 값은 그대로 둠
@@ -805,9 +851,53 @@ class AppState extends ChangeNotifier {
       marketError = '시세 확인 실패';
       debugPrint('시세 불러오기 오류: $e');
     } finally {
+      await trends;
       marketLoading = false;
       notifyListeners();
     }
+  }
+
+  /// 일별 시세 흐름 불러오기 (실패해도 앱은 그대로, 받아 둔 값이 있으면 그 값)
+  Future<void> _loadTrends() async {
+    try {
+      final r = await DailyPriceService.load([for (final x in items) (x.name, x.category)]);
+      if (r.trends.isNotEmpty) priceTrends = r.trends;
+      trendError = r.error;
+    } catch (e) {
+      trendError = '시세 흐름 확인 실패';
+      debugPrint('시세 흐름 불러오기 오류: $e');
+    }
+  }
+
+  /// 테스트·시연용: 시세 흐름을 직접 넣음 (서버 호출 없음)
+  void setPriceTrends(Map<String, PriceTrend> trends) {
+    priceTrends = trends;
+    trendError = null;
+    notifyListeners();
+  }
+
+  /// 이 품목의 시세 흐름 (없으면 null).
+  /// 가장 최근 거래일에도 값이 있고 4일 이상 이어진 이름을 먼저 찾는다
+  /// (12/11 실제 값: '완숙토마토' 소분류는 하루 4톤뿐이고 빠지는 날이 있어 '3일 +38%'처럼 튐 → '토마토' 전체 150톤으로).
+  PriceTrend? trendOf(Item x) {
+    if (priceTrends.isEmpty) return null;
+    final latest = priceTrends.values.map((t) => t.lastDate).reduce((a, b) => a.isAfter(b) ? a : b);
+    final steady = [
+      for (final e in priceTrends.entries)
+        if (e.value.days.length >= 4 && !e.value.lastDate.isBefore(latest)) e.key,
+    ];
+    final any = [for (final e in priceTrends.entries) if (e.value.days.length >= 2) e.key];
+    final hit = matchPriceName(x.name, x.category, steady) ?? matchPriceName(x.name, x.category, any);
+    return hit == null ? null : priceTrends[hit];
+  }
+
+  /// 시세 흐름이 있는 우리 매장 품목 (3일 연속 오름·내림 먼저)
+  List<(Item, PriceTrend)> get trendItems {
+    final list = [
+      for (final x in items)
+        if (trendOf(x) case final t?) (x, t),
+    ];
+    return [...list.where((e) => e.$2.streak != 0), ...list.where((e) => e.$2.streak == 0)];
   }
 
   /// 테스트·시연용: 받아 둔 시세를 직접 넣음 (서버 호출 없음)
@@ -1177,12 +1267,15 @@ class AppState extends ChangeNotifier {
 
   /// 미등록 명세표 줄을 바로 품목으로 등록 (이름·단위·규격·분류·보관 자동, 현재 재고 0).
   /// 이번 입고 수량은 [입고 승인] 때 재고에 들어감 (예: 달걀 1판 30구 → 승인하면 30개)
-  String? registerLineAsItem(int i, {bool notify = true}) {
+  /// [name]: 이름을 못 읽은 줄에 사장님이 넣은 이름. [track]: 명세서로 한 번에 입고에서 자동 등록 (입고 취소하면 지움)
+  String? registerLineAsItem(int i, {bool notify = true, String? name, bool track = false}) => _registerLine(i, notify, (name ?? '').trim(), track);
+
+  String? _registerLine(int i, bool notify, String typed, bool track) {
     if (i < 0 || i >= receipt.lines.length) return null;
     final l = receipt.lines[i];
     if (l.itemId != null && itemById(l.itemId!) != null) return null;
-    final name = l.name.replaceAll(RegExp(r'\(.*?\)'), '').trim();
-    if (name.isEmpty) return '품목명이 비어 있어요.';
+    final name = typed.isNotEmpty ? typed : lineItemName(l);
+    if (!invoiceNameReadable(name)) return '품목명이 비어 있어요.';
     // 같은 이름 품목이 이미 있으면 그 품목에 연결만
     final same = items.where((x) => x.name.replaceAll(' ', '') == name.replaceAll(' ', '')).firstOrNull;
     if (same == null) {
@@ -1192,7 +1285,7 @@ class AppState extends ChangeNotifier {
       final base = (l.expected > 0 ? l.expected : 1) * l.basePerPack;
       final safe = unit == '개' ? (base * 0.3).ceilToDouble() : ((base * 0.3) / 10).ceil() * 10.0;
       final item = Item(
-        id: 'item${DateTime.now().microsecondsSinceEpoch}',
+        id: _newItemId(),
         name: name,
         icon: info.icon,
         unit: unit,
@@ -1204,16 +1297,108 @@ class AppState extends ChangeNotifier {
         description: l.specText.isEmpty ? '낱개' : l.specText,
         category: info.category,
         needsReview: true, // 자동으로 채운 값 → 품목 관리에서 '정보 입력 필요'로 표시
+        supplierId: invoiceSupplier?.id ?? '',
       );
       items.add(item);
       _save((r) => r.upsertItems([item]));
       l.itemId = item.id;
+      if (track) intakeAddedItemIds = [...intakeAddedItemIds, item.id];
     } else {
       l.itemId = same.id;
     }
     l.perPack = _perPackOf(l);
     if (notify) notifyListeners();
     return null;
+  }
+
+  /// 새 품목 번호: 시각(마이크로초)으로 만들되, 같은 순간에 여러 개를 등록해도 겹치지 않게
+  String _newItemId() {
+    var n = DateTime.now().microsecondsSinceEpoch;
+    while (items.any((x) => x.id == 'item$n')) {
+      n++;
+    }
+    return 'item$n';
+  }
+
+  /// 명세표 줄 → 등록할 품목 이름 ("달걀(특란) 30구" → "달걀")
+  static String lineItemName(ReceiptLine l) => invoiceItemName(OcrItem(name: l.name, qty: null));
+
+  // ---------------- 명세서로 한 번에 입고 (12/11) ----------------
+  /// 이번 입고에서 자동으로 새로 등록한 거래처·품목 ([입고 취소]하면 지움, [입고 확정]하면 그대로)
+  String? intakeAddedSupplierId;
+  List<String> intakeAddedItemIds = [];
+
+  /// 명세표로 입고 중 (명세표 없이 입고·주문대로 입고가 아님)
+  bool get oneShotIntake => invoiceOcr != null && !manualIntake && !receiptApproved;
+
+  /// 이번 입고에서 새로 등록한 거래처 (아직 있으면)
+  Supplier? get intakeNewSupplier =>
+      intakeAddedSupplierId == null ? null : suppliers.where((x) => x.id == intakeAddedSupplierId).firstOrNull;
+
+  /// 이번 입고에서 새로 등록한 품목 (아직 있으면)
+  List<Item> get intakeNewItems => [for (final id in intakeAddedItemIds) ...items.where((x) => x.id == id)];
+
+  bool get intakeHasNew => intakeNewSupplier != null || intakeNewItems.isNotEmpty;
+
+  /// 명세표를 읽은 뒤 자동 준비: 거래처 등록·연결, 이름을 읽은 새 품목 등록, 받은 수량 = 명세표 수량.
+  /// 다른 가게 명세표(받는 업체 불일치)·이미 입고한 명세표면 아무것도 하지 않음 (화면에서 먼저 막음)
+  void prepareOneShotIntake() {
+    if (!oneShotIntake || duplicateBlock != null || recipientBlock != null) return;
+    autoAddInvoiceSupplier();
+    for (final (i, l) in receipt.lines.indexed) {
+      if (l.excluded || (l.itemId != null && itemById(l.itemId!) != null)) continue;
+      if (!invoiceNameReadable(lineItemName(l))) continue; // 이름을 못 읽은 줄은 사장님이 이름을 넣음
+      registerLineAsItem(i, notify: false, track: true);
+    }
+    for (final l in receipt.lines) {
+      if (!l.qtyUnread && l.actual == 0) l.actual = l.expected;
+    }
+    notifyListeners();
+  }
+
+  /// 이름을 못 읽은 줄: 사장님이 넣은 이름으로 품목 등록 (입고 취소하면 지움)
+  String? registerLineWithName(int i, String name) {
+    if (!invoiceNameReadable(name.trim())) return '품목 이름을 넣어 주세요.';
+    final err = registerLineAsItem(i, notify: false, name: name, track: true);
+    notifyListeners();
+    return err;
+  }
+
+  /// [입고 확정] 전에 막을 것: 명세서 수량을 못 읽은 줄에 받은 수량을 안 넣음
+  String? get oneShotBlock {
+    final zero = [for (final l in receipt.activeLines) if (l.qtyUnread && l.actual <= 0) l.name];
+    if (zero.isEmpty) return null;
+    return '수량을 못 읽은 품목이 있어요: ${zero.join(', ')}. 받은 수량을 넣거나 [제외]를 눌러 주세요.';
+  }
+
+  /// 받은 수량 바꾸기 ([−][+]). 명세서 수량을 못 읽은 줄은 명세서 수량도 같이
+  void setLineReceived(int i, int n) {
+    if (i < 0 || i >= receipt.lines.length || n < 0 || n > 100000) return;
+    final l = receipt.lines[i];
+    l.actual = n;
+    if (l.qtyUnread) l.expected = n;
+    notifyListeners();
+  }
+
+  /// 초기 등록 [이 수량도 재고에 넣기]: 이미 읽은 명세서로 입고를 시작 (다시 찍지 않음).
+  /// [photoPath]: 찍은 명세서 사진 (입고 화면에 보여 줌, 없으면 사진 없이)
+  Future<String> startIntakeFromOcr(InvoiceOcrResult r, {String? photoPath}) async {
+    if (r.items.isEmpty) return '명세서에서 품목을 찾지 못했어요.';
+    _removeWorkPhotos(withInvoice: true); // 지난 입고의 명세표 사진이 남지 않게
+    if (photoPath != null && !kIsWeb) {
+      try {
+        photos = {...photos, 'invoice': await PhotoStore.save('invoice', photoPath)};
+      } catch (_) {
+        // 사진을 못 남겨도 입고는 진행
+      }
+    }
+    _resetForInvoice();
+    intakeStartedAt = DateTime.now();
+    final msg = _loadInvoiceResult(r);
+    intakeStep = 1;
+    tab = tabIntake;
+    notifyListeners();
+    return msg;
   }
 
   // ---------------- 초기 등록: 명세서 촬영으로 품목 등록 ----------------
@@ -1234,42 +1419,127 @@ class AppState extends ChangeNotifier {
 
   /// 명세표에서 고른 품목 줄을 한 번에 새 품목으로 등록 (현재 재고 0, 단위·분류·보관 자동, 품목 관리에서 '정보 입력 필요').
   /// 이미 있는 품목·같은 이름 줄은 건너뜀. 등록한 개수를 돌려줌
-  int registerInvoiceItems(List<OcrItem> rows, String supplierId) {
+  int registerInvoiceItems(List<OcrItem> rows, String supplierId, {bool force = false}) {
     final added = <Item>[];
-    final stamp = DateTime.now().microsecondsSinceEpoch;
     for (final o in rows) {
       final name = invoiceItemName(o);
-      if (name.isEmpty || registeredItemFor(o) != null) continue;
-      final spec = invoiceItemSpec(o);
-      final base = baseUnitOf(o.unit, spec);
-      final unit = units.contains(base.unit) ? base.unit : '개';
-      // 안전재고: 명세표 수량(기본단위)의 30% (나중에 품목 설정에서 고칠 수 있음)
-      final amount = ((o.qty ?? 0) > 0 ? o.qty! : 1) * base.perPack;
-      final safe = unit == '개' ? (amount * 0.3).ceilToDouble() : ((amount * 0.3) / 10).ceil() * 10.0;
-      final info = guessItemInfo(name);
-      final item = Item(
-        id: 'item${stamp + added.length}',
-        name: name,
-        icon: info.icon,
-        unit: unit,
-        qty: 0,
-        safe: safe,
-        storage: info.storage,
-        lastReceived: '',
-        unitWeightG: null,
-        description: spec.isEmpty ? '낱개' : spec,
-        category: info.category,
-        needsReview: true,
-        supplierId: supplierId,
-      );
-      items.add(item); // 다음 줄이 같은 이름이면 registeredItemFor로 건너뜀
-      added.add(item);
+      if (!invoiceNameReadable(name)) continue;
+      // force: 비슷한 품목이 있어도 사장님이 [따로 등록]을 고름 (같은 이름만 건너뜀)
+      if (force ? _sameNameItem(name) != null : registeredItemFor(o) != null) continue;
+      added.add(_addInvoiceItem(o, name, supplierId, added.length));
     }
     if (added.isNotEmpty) {
       _save((r) => r.upsertItems(added));
       notifyListeners();
     }
     return added.length;
+  }
+
+  /// 품목 이름을 제대로 읽었는지 (못 읽은 줄은 '품목명 확인 필요'로 들어옴)
+  static bool invoiceNameReadable(String name) => name.isNotEmpty && !name.contains('확인 필요');
+
+  Item? _sameNameItem(String name) {
+    final key = name.replaceAll(RegExp(r'\s+'), '');
+    return items.where((x) => x.name.replaceAll(RegExp(r'\s+'), '') == key).firstOrNull;
+  }
+
+  /// 명세표 한 줄 → 새 품목 (현재 재고 0, 안전재고는 명세표 수량의 30%). items에 넣기만 하고 저장은 부른 쪽에서
+  Item _addInvoiceItem(OcrItem o, String name, String supplierId, int seq) {
+    final spec = invoiceItemSpec(o);
+    final base = baseUnitOf(o.unit, spec);
+    final unit = units.contains(base.unit) ? base.unit : '개';
+    // 안전재고: 명세표 수량(기본단위)의 30% (나중에 품목 설정에서 고칠 수 있음)
+    final amount = ((o.qty ?? 0) > 0 ? o.qty! : 1) * base.perPack;
+    final safe = unit == '개' ? (amount * 0.3).ceilToDouble() : ((amount * 0.3) / 10).ceil() * 10.0;
+    final info = guessItemInfo(name);
+    final item = Item(
+      id: 'item${DateTime.now().microsecondsSinceEpoch + seq}',
+      name: name,
+      icon: info.icon,
+      unit: unit,
+      qty: 0,
+      safe: safe,
+      storage: info.storage,
+      lastReceived: '',
+      unitWeightG: null,
+      description: spec.isEmpty ? '낱개' : spec,
+      category: info.category,
+      needsReview: true,
+      supplierId: supplierId,
+    );
+    items.add(item); // 다음 줄이 같은 이름이면 건너뜀
+    return item;
+  }
+
+  /// 초기 등록 [촬영으로 등록]: 명세서 한 장으로 거래처와 재고 품목을 확인 없이 바로 등록.
+  /// - 거래처: 등록된 거래처(사업자번호·이름)가 있으면 그대로 쓰고, 없으면 읽은 상호·사업자번호·전화번호로 새로 등록 (사업 분류는 '식자재 도매')
+  /// - 품목: 이름을 읽은 새 품목만 등록. 이름을 못 읽은 줄·이미 있는 품목과 비슷한 줄은 등록하지 않고 결과에 돌려줌
+  InvoiceAutoResult autoRegisterInvoice(InvoiceOcrResult r) {
+    final name = cleanSupplierName(r.supplier ?? '');
+    final biz = (r.supplierBiz ?? '').replaceAll(RegExp(r'[^0-9]'), '');
+    var sup = matchSupplier(biz, name);
+    final supplierKnown = sup != null;
+    String? supplierError;
+    if (sup == null) {
+      if (name.isEmpty) {
+        supplierError = '명세서에서 거래처 이름을 읽지 못했어요.';
+      } else {
+        final before = {for (final x in suppliers) x.id};
+        supplierError = saveSupplier(null, name, r.supplierPhone ?? '', '식자재 도매', biz.length == 10 ? biz : '');
+        if (supplierError == null) sup = suppliers.where((x) => !before.contains(x.id)).lastOrNull;
+      }
+    }
+    final supplierId = sup?.id ?? '';
+    final added = <Item>[];
+    final skipped = <Item>[];
+    final unreadable = <OcrItem>[];
+    final similar = <(OcrItem, Item)>[];
+    for (final o in r.items) {
+      final n = invoiceItemName(o);
+      if (!invoiceNameReadable(n)) {
+        unreadable.add(o);
+        continue;
+      }
+      final same = _sameNameItem(n);
+      if (same != null) {
+        if (!added.contains(same) && !skipped.contains(same)) skipped.add(same);
+        continue;
+      }
+      final like = registeredItemFor(o);
+      if (like != null) {
+        similar.add((o, like));
+        continue;
+      }
+      added.add(_addInvoiceItem(o, n, supplierId, added.length));
+    }
+    if (added.isNotEmpty) {
+      _save((r) => r.upsertItems(added));
+      notifyListeners();
+    }
+    return InvoiceAutoResult(
+      supplierId: sup?.id,
+      supplierAdded: sup != null && !supplierKnown,
+      supplierError: supplierError,
+      itemIds: [for (final x in added) x.id],
+      skipped: skipped,
+      unreadable: unreadable,
+      similar: similar,
+    );
+  }
+
+  /// 명세서 자동 등록 취소: 이번에 새로 등록한 품목과 거래처(새로 등록한 경우만)를 지움. 원래 있던 것은 그대로
+  void cancelInvoiceAutoRegister(Iterable<String> itemIds, {String? addedSupplierId}) {
+    deleteItems(itemIds);
+    if (addedSupplierId != null && suppliers.any((x) => x.id == addedSupplierId)) deleteSupplier(addedSupplierId);
+  }
+
+  /// 거래처 없이 등록한 품목들을 나중에 등록한 거래처에 연결 (거래처가 비어 있는 품목만)
+  void linkItemsToSupplier(Iterable<String> itemIds, String supplierId) {
+    final ids = itemIds.toSet();
+    final changed = [for (final x in items) if (ids.contains(x.id) && x.supplierId.isEmpty) x..supplierId = supplierId];
+    if (changed.isEmpty) return;
+    _save((r) => r.upsertItems(changed));
+    notifyListeners();
   }
 
   /// 미등록 줄 전부 한 번에 등록. 등록한 개수를 돌려줌
@@ -1379,6 +1649,7 @@ class AppState extends ChangeNotifier {
   void confirmRecipient() {
     recipientConfirmed = true;
     autoAddInvoiceSupplier();
+    prepareOneShotIntake(); // 우리 매장 명세표가 맞으면 새 품목 등록·받은 수량 채우기
     notifyListeners();
   }
 
@@ -1391,7 +1662,11 @@ class AppState extends ChangeNotifier {
     if (invoiceOcr == null || !supplierUnregistered) return;
     if (!(recipientMatched || recipientConfirmed)) return;
     if (invoiceSupplierName.isEmpty) return;
-    if (approveInvoiceSupplier() == null) supplierAutoAdded = true;
+    final before = {for (final x in suppliers) x.id};
+    if (approveInvoiceSupplier() == null) {
+      supplierAutoAdded = true;
+      intakeAddedSupplierId = suppliers.where((x) => !before.contains(x.id)).lastOrNull?.id; // 입고 취소하면 지움
+    }
   }
 
   /// 명세표 거래처(공급자)와 일치하는 등록 거래처. 사업자등록번호가 같으면 우선, 아니면 이름으로 비교
@@ -1436,7 +1711,7 @@ class AppState extends ChangeNotifier {
     final name = invoiceSupplierName;
     if (name.isEmpty) return '거래처명을 읽지 못했어요. [수정]을 눌러 직접 등록해 주세요.';
     final biz = (invoiceOcr?.supplierBiz ?? '').replaceAll(RegExp(r'[^0-9]'), '');
-    final err = saveSupplier(null, name, '', '식자재 도매', biz.length == 10 ? biz : '');
+    final err = saveSupplier(null, name, invoiceOcr?.supplierPhone ?? '', '식자재 도매', biz.length == 10 ? biz : '');
     if (err != null) return err;
     receipt.supplier = name;
     notifyListeners();
@@ -1448,6 +1723,11 @@ class AppState extends ChangeNotifier {
     final added = suppliers.where((x) => !beforeIds.contains(x.id)).toList();
     if (added.isEmpty) return;
     receipt.supplier = added.last.name;
+    if (oneShotIntake) {
+      // 명세서로 한 번에 입고: 입고 취소하면 같이 지우고, 이번에 등록한 품목을 이 거래처에 연결
+      intakeAddedSupplierId = added.last.id;
+      linkItemsToSupplier(intakeAddedItemIds, added.last.id);
+    }
     notifyListeners();
   }
 
@@ -1489,8 +1769,17 @@ class AppState extends ChangeNotifier {
         '${d.invoiceNo.isEmpty ? '' : ' · 번호 ${d.invoiceNo}'})';
   }
 
-  /// 입고 등록 취소: 읽은 명세표 결과를 버리고 1단계로 (사진은 남겨 둠)
+  /// 입고 등록 취소: 읽은 명세표 결과를 버리고 1단계로 (사진은 남겨 둠).
+  /// 이번 입고에서 자동으로 새로 등록한 거래처·품목도 지움 (원래 있던 것은 그대로)
   void cancelIntake() {
+    if (!receiptApproved) {
+      deleteItems(intakeAddedItemIds);
+      final sup = intakeNewSupplier;
+      if (sup != null) deleteSupplier(sup.id);
+    }
+    intakeAddedSupplierId = null;
+    intakeAddedItemIds = [];
+    supplierAutoAdded = false;
     receipt = Receipt();
     invoiceOcr = null;
     invoiceByAi = false;
@@ -1520,20 +1809,8 @@ class AppState extends ChangeNotifier {
     if (path == null) return '먼저 입고명세표를 촬영해 주세요.';
     if (ocrBusy) return null;
     ocrBusy = true;
-    ocrFailed = false;
+    _resetForInvoice();
     intakeStartedAt = DateTime.now(); // 입고 1건 처리 시간: 명세표 분석 시작부터
-    lastIntakeSeconds = null;
-    // 이전 명세표 값이 남지 않도록 새 명세표로 시작
-    receipt = Receipt();
-    receiptApproved = false;
-    manualIntake = false;
-    fromExpected = false;
-    extraCharges = [];
-    invoiceOcr = null;
-    invoiceByAi = false;
-    ocrMissing = [];
-    recipientConfirmed = false;
-    ocrStage = '';
     notifyListeners();
     String? msg;
     try {
@@ -1559,61 +1836,7 @@ class AppState extends ChangeNotifier {
         notifyListeners();
         return ocrFailMessage;
       }
-      invoiceOcr = r;
-      final rc = receipt;
-      final sup = r.supplier;
-      if (sup != null && sup.isNotEmpty) {
-        // 등록된 거래처 이름이 들어 있으면 그 이름으로 ("(주)한빛식자재" → "한빛식자재")
-        rc.supplier = sup;
-        final known = invoiceSupplier; // 등록 거래처와 일치하면 그 이름으로 ("(주)한빛식자재" → "한빛식자재")
-        if (known != null) rc.supplier = known.name;
-      }
-      // 입고일·번호를 못 읽으면 오늘 날짜·자동 번호로 채우고 표시 (사장님이 실물과 비교)
-      final now = DateTime.now();
-      String two(int n) => n.toString().padLeft(2, '0');
-      ocrFilledByApp = [];
-      if (r.date != null) {
-        rc.date = r.date!;
-      } else {
-        rc.date = '${now.year}-${two(now.month)}-${two(now.day)}';
-        ocrFilledByApp.add('입고일 → 오늘 날짜');
-      }
-      if (r.number != null) {
-        rc.id = r.number!;
-      } else {
-        rc.id = 'R-${now.year}${two(now.month)}${two(now.day)}-${two(now.hour)}${two(now.minute)}';
-        ocrFilledByApp.add('명세표 번호 → 자동 번호');
-      }
-      // 명세표 품목 줄 → 입고 품목 (등록된 품목과 이름으로 연결)
-      rc.lines = [
-        for (final o in r.items)
-          // 규격 칸이 없는 명세표("품목 및 규격")는 품목명 끝에서 규격을 꺼냄 → 개당·g 환산 가능
-          for (final spec in [o.spec.isNotEmpty ? o.spec : specFromName(o.name)])
-          ReceiptLine(
-            name: o.name,
-            spec: spec,
-            unitLabel: o.unit,
-            baseUnit: baseUnitOf(o.unit, spec).unit,
-            basePerPack: baseUnitOf(o.unit, spec).perPack,
-            itemId: items.where((x) => invoiceNameMatches(o.name, x.name)).firstOrNull?.id,
-            expected: o.qty ?? 0,
-            unitPrice: o.price,
-            free: o.isFree,
-          ),
-      ];
-      for (final l in rc.lines) {
-        l.perPack = _perPackOf(l);
-      }
-      ocrMissing = [for (final o in r.items) if (o.qty == null) o.name];
-      supplierAutoAdded = false;
-      autoAddInvoiceSupplier();
-      msg = invoiceByAi
-          ? 'AI가 손글씨 명세표를 정리했어요. 품목 ${r.items.length}개 · 꼭 확인해 주세요.'
-          : (recipientMismatch || supplierUnregistered)
-              ? '명세표를 읽었어요. 품목 ${r.items.length}개 · 확인할 항목이 있어요.'
-              : supplierAutoAdded
-                  ? '명세표를 읽었어요. 품목 ${r.items.length}개 · 새 거래처 ‘$invoiceSupplierName’를 저장했어요.'
-                  : '명세표를 읽었어요. 품목 ${r.items.length}개 인식';
+      msg = _loadInvoiceResult(r);
     } catch (e) {
       debugPrint('명세표 OCR 오류: $e');
       ocrStage = '';
@@ -1627,6 +1850,82 @@ class AppState extends ChangeNotifier {
     intakeStep = 1;
     notifyListeners();
     return msg;
+  }
+
+  /// 새 명세표로 시작: 이전 명세표 값이 남지 않게 비움 (사진은 그대로)
+  void _resetForInvoice() {
+    ocrFailed = false;
+    lastIntakeSeconds = null;
+    receipt = Receipt();
+    receiptApproved = false;
+    manualIntake = false;
+    fromExpected = false;
+    extraCharges = [];
+    invoiceOcr = null;
+    invoiceByAi = false;
+    ocrMissing = [];
+    recipientConfirmed = false;
+    supplierAutoAdded = false;
+    intakeAddedSupplierId = null;
+    intakeAddedItemIds = [];
+    ocrStage = '';
+  }
+
+  /// 읽은 명세표 → 입고 품목·거래처·날짜·번호 채우고 자동 준비 (명세서로 한 번에 입고). 결과 문구를 돌려줌
+  String _loadInvoiceResult(InvoiceOcrResult r) {
+    invoiceOcr = r;
+    final rc = receipt;
+    final sup = r.supplier;
+    if (sup != null && sup.isNotEmpty) {
+      // 등록된 거래처 이름이 들어 있으면 그 이름으로 ("(주)한빛식자재" → "한빛식자재")
+      rc.supplier = sup;
+      final known = invoiceSupplier; // 등록 거래처와 일치하면 그 이름으로 ("(주)한빛식자재" → "한빛식자재")
+      if (known != null) rc.supplier = known.name;
+    }
+    // 입고일·번호를 못 읽으면 오늘 날짜·자동 번호로 채우고 표시 (사장님이 실물과 비교)
+    final now = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    ocrFilledByApp = [];
+    if (r.date != null) {
+      rc.date = r.date!;
+    } else {
+      rc.date = '${now.year}-${two(now.month)}-${two(now.day)}';
+      ocrFilledByApp.add('입고일 → 오늘 날짜');
+    }
+    if (r.number != null) {
+      rc.id = r.number!;
+    } else {
+      rc.id = 'R-${now.year}${two(now.month)}${two(now.day)}-${two(now.hour)}${two(now.minute)}';
+      ocrFilledByApp.add('명세표 번호 → 자동 번호');
+    }
+    // 명세표 품목 줄 → 입고 품목 (등록된 품목과 이름으로 연결)
+    rc.lines = [
+      for (final o in r.items)
+        // 규격 칸이 없는 명세표("품목 및 규격")는 품목명 끝에서 규격을 꺼냄 → 개당·g 환산 가능
+        for (final spec in [o.spec.isNotEmpty ? o.spec : specFromName(o.name)])
+        ReceiptLine(
+          name: o.name,
+          spec: spec,
+          unitLabel: o.unit,
+          baseUnit: baseUnitOf(o.unit, spec).unit,
+          basePerPack: baseUnitOf(o.unit, spec).perPack,
+          itemId: items.where((x) => invoiceNameMatches(o.name, x.name)).firstOrNull?.id,
+          expected: o.qty ?? 0,
+          unitPrice: o.price,
+          free: o.isFree,
+        ),
+    ];
+    for (final (i, l) in rc.lines.indexed) {
+      l.perPack = _perPackOf(l);
+      l.qtyUnread = r.items[i].qty == null;
+    }
+    ocrMissing = [for (final o in r.items) if (o.qty == null) o.name];
+    supplierAutoAdded = false;
+    // 거래처 등록·새 품목 등록·받은 수량 채우기 (다른 가게·이미 입고한 명세표면 화면에서 먼저 막음)
+    prepareOneShotIntake();
+    if (invoiceByAi) return 'AI가 손글씨 명세표를 정리했어요. 품목 ${r.items.length}개 · 꼭 확인해 주세요.';
+    if (duplicateBlock != null || recipientBlock != null) return '명세표를 읽었어요. 먼저 확인할 것이 있어요.';
+    return '명세표를 읽고 자동으로 맞췄어요. 받은 수량을 확인해 주세요.';
   }
 
   String? intakeNext() {
@@ -1724,6 +2023,8 @@ class AppState extends ChangeNotifier {
     _save((repo) => repo.addIntake(rec));
     _completeExpected(invoiceSupplier, sup);
     receiptApproved = true;
+    intakeAddedSupplierId = null; // 입고 확정: 자동 등록한 거래처·품목은 그대로 둠
+    intakeAddedItemIds = [];
     intakeStep = 4;
     notifyListeners();
     return '입고 승인 완료 (처리 시간 ${secs ~/ 60}분 ${secs % 60}초)${priceChanged == 0 ? '' : ' · 단가 변동 $priceChanged개'}';
@@ -2829,6 +3130,7 @@ class AppState extends ChangeNotifier {
     suppliers = [];
     menus = [];
     favorites = [...defaultFavorites];
+    orderQtyLog = {};
     optionRules = {};
     intakeStep = 0;
     selectedItemId = null;
@@ -2837,4 +3139,38 @@ class AppState extends ChangeNotifier {
     qtyDesc = true;
     stockSearch = '';
   }
+}
+
+/// 명세서 한 장 자동 등록 결과 (초기 등록 [촬영으로 등록])
+class InvoiceAutoResult {
+  InvoiceAutoResult({
+    required this.supplierId,
+    required this.supplierAdded,
+    required this.supplierError,
+    required this.itemIds,
+    required this.skipped,
+    required this.unreadable,
+    required this.similar,
+  });
+
+  /// 연결된 거래처 (못 읽었거나 등록에 실패하면 null)
+  final String? supplierId;
+
+  /// 이번에 새로 등록한 거래처인지 (false면 이미 있던 거래처)
+  final bool supplierAdded;
+
+  /// 거래처를 등록하지 못한 이유
+  final String? supplierError;
+
+  /// 새로 등록한 품목
+  final List<String> itemIds;
+
+  /// 이름이 같은 품목이 이미 있어서 건너뜀
+  final List<Item> skipped;
+
+  /// 품목 이름을 읽지 못한 줄 (등록 안 함)
+  final List<OcrItem> unreadable;
+
+  /// 이미 있는 품목과 비슷한 줄 (등록 안 함)
+  final List<(OcrItem, Item)> similar;
 }

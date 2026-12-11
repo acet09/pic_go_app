@@ -86,8 +86,10 @@ class MenuEditScreen extends StatefulWidget {
 
 class _MenuEditScreenState extends State<MenuEditScreen> {
   final _name = TextEditingController();
-  final _pos = TextEditingController();
   final _price = TextEditingController(); // 판매가 (선택)
+  // POS 상품명 칸은 화면에서 뺐음. 저장된 별칭은 그대로 두고, 메뉴 이름을 바꾸면 옛 이름 대신 새 이름으로 연결
+  String _origName = '';
+  String _origAlias = '';
   List<RecipeRow> _rows = [];
   int _version = 0; // 줄을 지우면 입력칸을 새로 그리기 위한 번호
 
@@ -106,7 +108,8 @@ class _MenuEditScreenState extends State<MenuEditScreen> {
     if (m != null) {
       final c = m.copy(); // 저장 전까지 원본을 바꾸지 않도록 복사본으로 편집
       _name.text = c.name;
-      _pos.text = c.posAlias;
+      _origName = c.name;
+      _origAlias = c.posAlias;
       _price.text = c.price == null ? '' : '${c.price}';
       _rows = c.recipe;
     } else {
@@ -120,9 +123,18 @@ class _MenuEditScreenState extends State<MenuEditScreen> {
   @override
   void dispose() {
     _name.dispose();
-    _pos.dispose();
     _price.dispose();
     super.dispose();
+  }
+
+  /// 저장할 POS 별칭: 새 메뉴는 빈 값(→ 메뉴명), 이름 그대로면 기존 별칭, 이름을 바꾸면 옛 이름만 새 이름으로
+  String _aliasFor(String name) {
+    name = name.trim();
+    if (_isNew) return '';
+    if (name == _origName.trim()) return _origAlias;
+    String key(String v) => v.replaceAll(RegExp(r'\s+'), '');
+    final kept = splitAliases(_origAlias).where((a) => key(a) != key(_origName));
+    return [name, ...kept].join(', ');
   }
 
   @override
@@ -134,7 +146,6 @@ class _MenuEditScreenState extends State<MenuEditScreen> {
       AppCard(
         child: Column(children: [
           LabeledField(label: '메뉴명', controller: _name),
-          LabeledField(label: 'POS 상품명 (여러 개면 쉼표로 구분)', controller: _pos, hint: '예: 토마토샐러드, 토마토 샐러드(L) · 비우면 메뉴명'),
           // 판매가는 안 넣어도 됨. 넣으면 원가 화면에서 마진율까지 보여 줌
           LabeledField(label: '판매가 (원, 선택)', controller: _price, number: true, hint: '넣으면 마진율을 보여 줘요 · 예: 13000'),
         ]),
@@ -177,7 +188,7 @@ class _MenuEditScreenState extends State<MenuEditScreen> {
               toast(context, '판매가는 숫자로 입력하세요. (예: 13000)');
               return;
             }
-            final err = s.saveMenu(widget.menuId, _name.text, _pos.text, _rows, price);
+            final err = s.saveMenu(widget.menuId, _name.text, _aliasFor(_name.text), _rows, price);
             if (err != null) {
               toast(context, err);
               return;
@@ -269,50 +280,4 @@ class _MenuEditScreenState extends State<MenuEditScreen> {
           ),
         ]),
       );
-}
-
-/// POS 상품명 연결: 메뉴마다 토스 POS 상품명 입력
-class AliasScreen extends StatefulWidget {
-  const AliasScreen({super.key});
-
-  @override
-  State<AliasScreen> createState() => _AliasScreenState();
-}
-
-class _AliasScreenState extends State<AliasScreen> {
-  final Map<String, TextEditingController> _ctrls = {};
-
-  TextEditingController _ctrlFor(SaleMenu m) => _ctrls.putIfAbsent(m.id, () => TextEditingController(text: m.posAlias));
-
-  @override
-  void dispose() {
-    for (final c in _ctrls.values) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final s = context.watch<AppState>();
-    return SubPage(backLabel: '돌아가기', title: 'POS 상품명 연결', children: [
-      AppCard(
-        child: s.menus.isEmpty
-            ? const SubText('메뉴 없음')
-            : Column(children: [
-                for (final m in s.menus) LabeledField(label: m.name, controller: _ctrlFor(m), hint: '여러 개면 쉼표로 구분'),
-                const SizedBox(height: 2),
-                AppButton(
-                  label: '저장',
-                  full: true,
-                  onPressed: () {
-                    FocusScope.of(context).unfocus();
-                    final err = s.saveAliases({for (final m in s.menus) m.id: _ctrlFor(m).text});
-                    toast(context, err ?? '저장되었습니다.');
-                  },
-                ),
-              ]),
-      ),
-    ]);
-  }
 }

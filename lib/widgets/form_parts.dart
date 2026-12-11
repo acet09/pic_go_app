@@ -286,6 +286,37 @@ class ShellScope extends InheritedWidget {
   bool updateShouldNotify(ShellScope oldWidget) => false;
 }
 
+/// 아래 탭·설정을 눌러 열린 화면을 한꺼번에 닫기 전에 물어볼 화면 (예: 명세서 자동 등록 결과)
+/// 화면이 열려 있는 동안 [add]로 물어보는 함수를 걸어 두고, 닫힐 때 [remove]로 뺀다.
+class LeaveGuard {
+  static final _guards = <Future<bool> Function(int? toTab)>[];
+  static final _backs = <Future<bool> Function()>[];
+
+  /// [guard]는 가려는 탭 번호를 받음 (설정 화면이면 null)
+  static void add(Future<bool> Function(int? toTab) guard) => _guards.add(guard);
+  static void remove(Future<bool> Function(int? toTab) guard) => _guards.remove(guard);
+
+  /// 걸린 화면이 모두 '나가도 된다'고 하면 true (하나라도 [계속 보기]면 false)
+  static Future<bool> confirm({int? toTab}) async {
+    for (final g in _guards.reversed.toList()) {
+      if (!await g(toTab)) return false;
+    }
+    return true;
+  }
+
+  /// 위에 열린 화면이 없을 때 휴대폰 뒤로가기를 직접 처리할 화면 (예: 명세서로 한 번에 입고).
+  /// 처리했으면 true를 돌려주고, 아니면 false (그러면 원래대로 이전 단계·홈으로)
+  static void addBack(Future<bool> Function() handler) => _backs.add(handler);
+  static void removeBack(Future<bool> Function() handler) => _backs.remove(handler);
+
+  static Future<bool> handleBack() async {
+    for (final h in _backs.reversed.toList()) {
+      if (await h()) return true;
+    }
+    return false;
+  }
+}
+
 /// "< 재고 목록" 같은 뒤로 링크 (.back). 메인 화면 안에서는 상단 바가 대신하므로 숨김
 class BackLink extends StatelessWidget {
   const BackLink(this.label, {super.key, required this.onTap});

@@ -35,23 +35,6 @@ class SubPage extends StatelessWidget {
 
 void _open(BuildContext context, Widget page) => Navigator.push(context, MaterialPageRoute(builder: (_) => page));
 
-/// POS 연동: 아직 구현 전이라 안내만 보여 줌 (설정, 홈 자주 쓰는 메뉴에서 같이 사용)
-Future<void> showPosNotConnected(BuildContext context) => showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.white,
-        title: const Text('POS 연동', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
-        content: const Text('연결이 확인되지 않았습니다.', style: TextStyle(fontSize: 14, color: AppColors.ink)),
-        actions: [
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppColors.blue),
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('확인'),
-          ),
-        ],
-      ),
-    );
-
 /// 매장 설정: 항목을 4개 묶음으로 접었다 펼쳐서 보여 줌
 /// ① 재고 관리 ② 입고·거래처 ③ 메뉴·판매 ④ 계정·앱 (자주 쓰는 메뉴 항목도 모두 여기에서 열 수 있음)
 class SettingsScreen extends StatelessWidget {
@@ -92,7 +75,6 @@ class SettingsScreen extends StatelessWidget {
       ]),
       ('메뉴·판매', Icons.restaurant_menu_rounded, [
         ('메뉴·레시피 관리', Icons.restaurant_menu_rounded, () => _open(context, const MenuListScreen())),
-        ('POS 연동', Icons.point_of_sale_rounded, () => showPosNotConnected(context)),
         quick('ai'),
       ]),
       ('계정·앱', Icons.manage_accounts_rounded, [
@@ -254,12 +236,14 @@ class SuppliersScreen extends StatelessWidget {
 
 /// 거래처 등록·수정 페이지. supplierId가 없으면 새 거래처 등록, 있으면 그 거래처 수정
 class SupplierEditScreen extends StatefulWidget {
-  const SupplierEditScreen({super.key, this.supplierId, this.initialName = '', this.initialBiz = '', this.backLabel = '거래처 관리', this.notice});
+  const SupplierEditScreen(
+      {super.key, this.supplierId, this.initialName = '', this.initialBiz = '', this.initialPhone = '', this.backLabel = '거래처 관리', this.notice});
   final String? supplierId;
 
   /// 새 거래처: 명세표에서 읽은 값 미리 채우기
   final String initialName;
   final String initialBiz;
+  final String initialPhone;
   final String backLabel;
 
   /// 맨 위 안내 문구 (없으면 기본 문구). 초기 등록 [촬영으로 등록]에서 "명세서에서 읽었어요…"
@@ -292,6 +276,7 @@ class _SupplierEditScreenState extends State<SupplierEditScreen> {
     if (widget.supplierId == null) {
       _name.text = widget.initialName;
       _biz.text = widget.initialBiz;
+      _phone.text = widget.initialPhone;
     }
     for (final x in s.suppliers) {
       if (x.id == widget.supplierId) {

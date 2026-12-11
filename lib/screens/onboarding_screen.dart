@@ -7,7 +7,7 @@ import '../widgets/live_camera.dart';
 import 'intake_screen.dart';
 import 'stock_screen.dart';
 
-/// 3페이지 안내 (표시 시점은 StartupService.alwaysShowOnboarding로 정함) (기획안의 기능 흐름 순서)
+/// 2페이지 안내 (표시 시점은 StartupService.alwaysShowOnboarding로 정함) (기획안의 기능 흐름 순서)
 class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({super.key, required this.homeBuilder, this.replay = false});
 
@@ -32,12 +32,6 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       tag: '실물 확인',
       title: '원탭으로\n실물 확인',
       body: '명세표와 실물을 대조하고,\n승인하면 재고에 바로 반영돼요.',
-      preview: StockScreen(),
-    ),
-    _PageData(
-      tag: 'POS 연동',
-      title: '주문이 들어오면\n재고 자동 차감',
-      body: 'POS 주문마다 레시피만큼 재고가 바로 줄고,\n부족한 재료를 알려 줘요.',
       preview: StockScreen(),
     ),
   ];

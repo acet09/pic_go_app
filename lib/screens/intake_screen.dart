@@ -18,22 +18,31 @@ import 'cost_screen.dart' show signedPct;
 import 'report_screen.dart';
 import 'item_add_screen.dart';
 import 'settings_screen.dart' show SupplierEditScreen;
+import 'setup_photo.dart' show ItemNameDialog;
 
 /// 명세표 거래처 [수정]: 명세표 값을 채운 거래처 등록 화면 → 저장하면 이번 명세표에 연결
 Future<void> editInvoiceSupplier(BuildContext context) async {
   final s = context.read<AppState>();
   final before = {for (final x in s.suppliers) x.id};
   await Navigator.of(context).push(MaterialPageRoute(
-    builder: (_) => SupplierEditScreen(initialName: s.invoiceSupplierName, initialBiz: s.invoiceOcr?.supplierBiz ?? '', backLabel: '입고 검수'),
+    builder: (_) => SupplierEditScreen(
+        initialName: s.invoiceSupplierName,
+        initialBiz: s.invoiceOcr?.supplierBiz ?? '',
+        initialPhone: s.invoiceOcr?.supplierPhone ?? '',
+        backLabel: '입고 검수'),
   ));
   if (!context.mounted) return;
   s.linkInvoiceSupplier(before);
   if (!s.supplierUnregistered) toast(context, '거래처 ‘${s.invoiceSupplier!.name}’를 등록했어요.');
 }
 
+/// 명세표 없이 입고 (영수증·직접 입력): 5단계
 const _stepLabels = ['명세표', 'OCR 확인', '실물 확인', '대조·승인', '완료'];
 
-/// 입고 검수 5단계 (HTML의 intake())
+/// 명세표로 입고 (12/11): ① 촬영 → ② 명세서로 한 번에 입고 (확인·입고 한 화면) → ③ 완료
+const _invoiceLabels = ['명세서 촬영', '확인·입고', '완료'];
+
+/// 입고 검수 (HTML의 intake()). 명세표로 입고는 3단계, 주문대로 입고 3단계, 명세표 없이 입고 5단계
 class IntakeScreen extends StatelessWidget {
   const IntakeScreen({super.key});
 
@@ -44,19 +53,25 @@ class IntakeScreen extends StatelessWidget {
     final step = (s.intakeStep >= 1 && s.intakeStep <= 3 && s.invoiceOcr == null && !s.receiptApproved && !s.manualIntake) ? 0 : s.intakeStep;
     // 발주한 물건(주문대로 입고)은 입고 예정 → 받은 수량 → 완료 3단계
     final order = s.fromExpected;
-    final labels = order ? const ['입고 예정', '받은 수량', '완료'] : _stepLabels;
-    final shown = order ? (step >= 4 ? 2 : (step >= 1 ? 1 : 0)) : step;
+    // 명세표로 입고는 촬영 → 명세서로 한 번에 입고 → 완료 3단계 (명세표 없이 입고만 5단계)
+    final oneShot = !s.manualIntake && step >= 1 && step <= 3;
+    final three = order || !s.manualIntake;
+    final labels = order ? const ['입고 예정', '받은 수량', '완료'] : (three ? _invoiceLabels : _stepLabels);
+    final shown = three ? (step >= 4 ? 2 : (step >= 1 ? 1 : 0)) : step;
+    final title = order ? '주문대로 입고' : (oneShot ? '명세서로 한 번에 입고' : '입고 검수');
     final header = <Widget>[
-      ScreenTitle(order ? '주문대로 입고' : '입고 검수', trailing: AppBadge('STEP ${shown + 1} / ${labels.length}', type: BadgeType.blue)),
+      ScreenTitle(title, trailing: AppBadge('STEP ${shown + 1} / ${labels.length}', type: BadgeType.blue)),
       StepProgress(index: shown, labels: labels),
     ];
-    final body = switch (step) {
-      0 => _step0(context, s),
-      1 => _step1(context, s),
-      2 => _step2(context, s),
-      3 => _step3(context, s),
-      _ => _step4(context, s),
-    };
+    final body = oneShot
+        ? const <Widget>[SizedBox(height: 4), _OneShotIntake()]
+        : switch (step) {
+            0 => _step0(context, s),
+            1 => _step1(context, s),
+            2 => _step2(context, s),
+            3 => _step3(context, s),
+            _ => _step4(context, s),
+          };
     // 단계가 바뀔 때마다 새 화면으로 (입력칸 초기값 갱신)
     return KeyedSubtree(key: ValueKey('intake-$step'), child: ScreenScroll(children: [...header, ...body]));
   }
@@ -140,97 +155,8 @@ class IntakeScreen extends StatelessWidget {
         ],
       ];
 
-  // 2단계: OCR 결과 확인·수정
-  List<Widget> _step1(BuildContext context, AppState s) {
-    if (s.manualIntake) return s.fromExpected ? _orderStep1(context, s) : _manualStep1(context, s);
-    final r = s.receipt;
-    final invoice = s.photos['invoice'];
-    return [
-      if (invoice != null) ...[
-        GestureDetector(
-          onTap: () => _showPhoto(context, invoice),
-          child: AppCard(
-            padding: const EdgeInsets.all(10),
-            child: Row(
-              children: [
-                _PhotoPreview(path: invoice, width: 56, height: 56),
-                const SizedBox(width: 12),
-                const Expanded(
-                  child: Text('촬영한 입고명세표', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.ink)),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 4),
-      ],
-      // 이미 입고한 명세표면 막고 취소만 할 수 있게
-      if (s.duplicateBlock != null) ...[
-        const SizedBox(height: 10),
-        NoticeBox(s.duplicateBlock!, type: NoticeType.danger),
-        const SizedBox(height: 8),
-        AppButton(
-          label: '입고 취소',
-          full: true,
-          onPressed: () {
-            s.cancelIntake();
-            toast(context, '입고 등록을 취소했어요.');
-          },
-        ),
-      ],
-      if (s.invoiceByAi) ...[
-        const SizedBox(height: 10),
-        NoticeBox('🤖 AI(${LlmService.modelName})가 손글씨를 읽어 정리한 결과예요.', type: NoticeType.warn),
-      ],
-      if (s.invoiceOcr != null) ...[
-        const SizedBox(height: 10),
-        const _InvoiceCheckCard(),
-      ],
-      const SizedBox(height: 12),
-      AppCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const SmallTitle('명세표 정보'),
-            if (s.ocrMissing.isNotEmpty) ...[
-              NoticeBox('수량을 읽지 못한 품목: ${s.ocrMissing.join(', ')}', type: NoticeType.warn),
-              const SizedBox(height: 12),
-            ],
-            LabeledField(label: '명세서 입고일', initialValue: r.date, onChanged: (v) => r.date = v),
-            const HLine(),
-            SmallTitle('입고 품목 ${r.lines.length}개 (명세표 기준)'),
-            // 처음 보는 품목이 여러 개면 한 번에 등록
-            if (r.lines.where((l) => !l.excluded && (l.itemId == null || s.itemById(l.itemId!) == null)).length > 1) ...[
-              AppButton(
-                label: '새 품목 ${r.lines.where((l) => !l.excluded && (l.itemId == null || s.itemById(l.itemId!) == null)).length}개 한 번에 등록',
-                full: true,
-                onPressed: () {
-                  final n = s.registerAllUnknownLines();
-                  toast(context, '새 품목 $n개를 등록했어요. 승인하면 이번 입고 수량이 재고에 들어가요.');
-                },
-              ),
-              const SizedBox(height: 8),
-            ],
-            if (r.lines.isEmpty) const SubText('명세표에서 품목을 찾지 못했어요.'),
-            for (final (i, l) in r.lines.indexed) ...[
-              if (i > 0) const HLine(),
-              _LineEditor(index: i, line: l),
-            ],
-          ],
-        ),
-      ),
-      const SizedBox(height: 14),
-      if (s.priceChanges.isNotEmpty) ...[
-        NoticeBox('단가가 바뀐 품목이 있어요\n${s.priceChanges.map((c) => '· ${s.priceChangeText(c)}').join('\n')}', type: NoticeType.warn),
-        const SizedBox(height: 10),
-      ],
-      ..._blockers([s.receiptLineBlockStep1]),
-      _navRow([
-        _prevButton(s),
-        AppButton(label: '다음 →', full: true, dense: true, onPressed: () => _next(context, s)),
-      ]),
-    ];
-  }
+  // 2단계: 명세표 없이 입고·주문대로 입고 (명세표로 입고는 _OneShotIntake 한 화면)
+  List<Widget> _step1(BuildContext context, AppState s) => s.fromExpected ? _orderStep1(context, s) : _manualStep1(context, s);
 
   // 2단계 (발주한 물건): 받은 수량만 확인 → [입고 승인]. 명세표는 가격 기록용 (선택)
   List<Widget> _orderStep1(BuildContext context, AppState s) {
@@ -774,161 +700,368 @@ class _ManualIntakeEditorState extends State<_ManualIntakeEditor> {
   }
 }
 
-/// 명세표 품목을 우리 매장 품목으로 추가 (이름·단위 미리 채움). 이번 입고 수량은 승인할 때 들어감
-Future<void> quickAddFromLine(BuildContext context, ReceiptLine l) async {
-  final s = context.read<AppState>();
-  final desc = l.specText;
-  final added = await Navigator.of(context).push<bool>(MaterialPageRoute(
-    builder: (_) => ItemAddScreen(
-      backLabel: '입고 검수',
-      initialName: l.name.replaceAll(RegExp(r'\(.*?\)'), '').trim(),
-      initialDesc: desc,
-      initialUnit: l.baseUnit,
-      initialQty: '0',
-    ),
-  ));
-  if (!context.mounted) return;
-  s.rematchReceiptLines();
-  if (added == true) toast(context, '‘${l.name}’ 품목을 추가했어요.');
+/// 명세서로 한 번에 입고 (12/11): 명세서를 읽으면 거래처·새 품목을 등록하고 받은 수량을 명세서 수량으로 채워 둠.
+/// 다르게 온 품목만 고치고 [입고 확정]을 누르면 재고에 들어감.
+/// [입고 취소]·휴대폰 뒤로가기·아래 탭은 먼저 물어보고, [입고 취소]면 이번에 새로 등록한 거래처·품목을 지움
+class _OneShotIntake extends StatefulWidget {
+  const _OneShotIntake();
+
+  @override
+  State<_OneShotIntake> createState() => _OneShotIntakeState();
 }
 
-/// 명세표 검수: ① 받는 업체(우리 매장) ② 거래처(공급자, 처음 보면 자동 저장)
-class _InvoiceCheckCard extends StatelessWidget {
-  const _InvoiceCheckCard();
+class _OneShotIntakeState extends State<_OneShotIntake> {
+  late final AppState _s = context.read<AppState>();
+
+  @override
+  void initState() {
+    super.initState();
+    LeaveGuard.add(_confirmLeave); // 아래 탭·설정으로 입고 탭을 떠날 때
+    LeaveGuard.addBack(_onBack); // 휴대폰 뒤로가기
+  }
+
+  @override
+  void dispose() {
+    LeaveGuard.remove(_confirmLeave);
+    LeaveGuard.removeBack(_onBack);
+    super.dispose();
+  }
+
+  /// 지금 입고 탭에서 이 화면을 보고 있고, 이번 명세서로 새로 등록한 것이 있는지
+  bool get _guarded => mounted && _s.tab == AppState.tabIntake && _s.oneShotIntake && _s.intakeHasNew;
+
+  /// 다른 탭·설정으로 갈 때: 새로 등록한 것이 있으면 물어봄 (입고 탭을 다시 누른 것은 그대로)
+  Future<bool> _confirmLeave([int? toTab]) async {
+    if (!_guarded || toTab == AppState.tabIntake) return true;
+    return _askCancel();
+  }
+
+  /// 뒤로가기: 새로 등록한 것이 있으면 물어봄 ([입고 취소]면 촬영 화면으로, [계속 보기]면 그대로)
+  Future<bool> _onBack() async {
+    if (!_guarded) return false;
+    await _askCancel();
+    return true;
+  }
+
+  /// 확인 창 → [입고 취소]면 입고를 취소하고 이번에 새로 등록한 거래처·품목을 지움 (true). [계속 보기]면 false
+  Future<bool> _askCancel() async {
+    final s = _s;
+    final sup = s.intakeNewSupplier;
+    final n = s.intakeNewItems.length;
+    if (sup != null || n > 0) {
+      final what = [if (sup != null) '거래처 1곳(${sup.name})', if (n > 0) '품목 $n개'].join('과 ');
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: Colors.white,
+          title: const Text('입고를 취소할까요?', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+          content: Text('재고는 바뀌지 않아요. 이번 명세서로 새로 등록한 $what도 지워요.', style: const TextStyle(fontSize: 13, height: 1.5)),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('계속 보기')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: FilledButton.styleFrom(backgroundColor: AppColors.red),
+              child: const Text('입고 취소'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return false;
+    }
+    s.cancelIntake();
+    if (mounted) toast(context, '입고를 취소했어요.');
+    return true;
+  }
+
+  void _confirm() {
+    FocusScope.of(context).unfocus();
+    toast(context, _s.oneShotBlock ?? _s.approveIntake());
+  }
+
+  Future<void> _nameLine(int i, ReceiptLine l) async {
+    // 단위를 못 읽은 줄은 기본 단위(g)를 붙이지 않고 "1 × 15kg"으로 (확인할 것 줄과 같은 글자)
+    final amount = [if (l.spec.isNotEmpty && !_unitUnread(l)) l.spec, if (!l.qtyUnread) _amountText(l, l.expected)].join(' · ');
+    final name = await showDialog<String>(context: context, builder: (_) => ItemNameDialog(amount: amount));
+    if (name == null || name.trim().isEmpty || !mounted) return;
+    final err = _s.registerLineWithName(i, name);
+    toast(context, err ?? '‘${name.trim()}’ 품목을 등록했어요.');
+  }
 
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
-    final ocr = s.invoiceOcr!;
-    final store = s.member?.storeName ?? '';
-    final recipientOk = s.recipientMatched;
-    final recipientDone = recipientOk || s.recipientConfirmed;
-    final supplierOk = !s.supplierUnregistered;
-    final todo = (recipientDone ? 0 : 1) + (supplierOk ? 0 : 1);
-    final supName = s.invoiceSupplierName;
+    final invoice = s.photos['invoice'];
 
-    void cancel() {
-      s.cancelIntake();
-      toast(context, '입고 등록을 취소했어요.');
+    // 이미 입고한 명세표: 취소만
+    if (s.duplicateBlock != null) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (invoice != null) ...[_InvoiceThumbRow(path: invoice), const SizedBox(height: 10)],
+        NoticeBox(s.duplicateBlock!, type: NoticeType.danger),
+        const SizedBox(height: 10),
+        AppButton(label: '입고 취소', full: true, onPressed: _askCancel),
+      ]);
+    }
+    // 다른 가게 명세표 같음: 확인하기 전에는 아무것도 등록하지 않음
+    if (s.recipientBlock != null) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (invoice != null) ...[_InvoiceThumbRow(path: invoice), const SizedBox(height: 10)],
+        AppCard(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const Row(children: [
+              Icon(Icons.error, color: AppColors.red, size: 22),
+              SizedBox(width: 8),
+              Expanded(child: Text('우리 매장 명세서가 맞나요?', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15))),
+            ]),
+            const SizedBox(height: 8),
+            Text(s.recipientBlock!, style: const TextStyle(fontSize: 12.5, height: 1.5, color: AppColors.ink)),
+            const SizedBox(height: 12),
+            Row(children: [
+              Expanded(
+                child: AppButton(
+                  label: '우리 매장이 맞아요',
+                  full: true,
+                  dense: true,
+                  onPressed: () {
+                    s.confirmRecipient();
+                    toast(context, '확인했어요. 명세서대로 맞췄어요.');
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(child: AppButton(label: '입고 취소', secondary: true, full: true, dense: true, onPressed: _askCancel)),
+            ]),
+          ]),
+        ),
+      ]);
     }
 
-    return AppCard(
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          const Expanded(child: Text('명세표 검수', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15))),
-          AppBadge(todo == 0 ? '확인 완료' : '확인 필요 $todo건', type: todo == 0 ? BadgeType.green : BadgeType.red),
+    final r = s.receipt;
+    final linked = [
+      for (final (i, l) in r.lines.indexed)
+        if (!l.excluded && l.itemId != null && s.itemById(l.itemId!) != null) (i, l),
+    ];
+    final excluded = [for (final (i, l) in r.lines.indexed) if (l.excluded) (i, l)];
+    final todo = _todoRows(context, s);
+    final sup = s.intakeNewSupplier;
+    final newItems = s.intakeNewItems.length;
+    final added = [if (sup != null) '거래처 ${sup.name}', if (newItems > 0) '품목 $newItems개'].join(', ');
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      _DoneBanner(
+        title: '명세서를 읽고 자동으로 맞췄어요',
+        lines: [
+          '받은 수량이 다른 품목만 고치고 [입고 확정]을 눌러 주세요.',
+          if (added.isNotEmpty) '새로 등록: $added',
+        ],
+      ),
+      if (s.invoiceByAi) ...[
+        const SizedBox(height: 10),
+        NoticeBox('🤖 AI(${LlmService.modelName})가 손글씨를 읽어 정리했어요. 수량을 꼭 확인해 주세요.', type: NoticeType.warn),
+      ],
+      const SizedBox(height: 10),
+      _InvoiceSummaryCard(photo: invoice),
+      const SizedBox(height: 10),
+      AppCard(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          SmallTitle('받은 수량 (${linked.length}개 품목)'),
+          if (linked.isEmpty) const SubText('재고에 넣을 품목이 없어요. 아래 확인할 것을 먼저 처리해 주세요.'),
+          for (final (n, (i, l)) in linked.indexed) ...[
+            if (n > 0) const HLine(),
+            _ReceivedRow(index: i, line: l),
+          ],
+          if (excluded.isNotEmpty) ...[
+            const HLine(),
+            for (final (i, l) in excluded)
+              Row(children: [
+                Expanded(child: Text('${l.name} · 제외', style: const TextStyle(fontSize: 12, color: AppColors.muted))),
+                TextButton(onPressed: () => s.setLineExcluded(i, false), child: const Text('되돌리기', style: TextStyle(fontSize: 12))),
+              ]),
+          ],
         ]),
-        const SizedBox(height: 12),
-
-        // ① 받는 업체
-        _CheckRow(
-          no: 1,
-          title: '받는 업체 (우리 매장)',
-          value: s.recipientMissing ? '명세표에 없음 (미기재)' : (s.invoiceRecipient ?? ''),
-          detail: store.isEmpty ? '' : '우리 매장: $store',
-          state: recipientOk ? _Check.ok : (s.recipientConfirmed ? _Check.approved : _Check.fail),
-          stateText: recipientOk ? '일치' : (s.recipientConfirmed ? '사용자 승인' : (s.recipientMissing ? '미기재' : '불일치')),
-        ),
-        if (!recipientDone) ...[
-          const SizedBox(height: 10),
-          Row(children: [
-            Expanded(child: AppButton(label: '우리 매장이 맞아요', full: true, dense: true, onPressed: s.confirmRecipient)),
-            const SizedBox(width: 8),
-            Expanded(child: AppButton(label: '입고 취소', secondary: true, full: true, dense: true, onPressed: cancel)),
-          ]),
-        ],
+      ),
+      if (todo.isNotEmpty) ...[
         const SizedBox(height: 10),
-        const HLine(),
-        const SizedBox(height: 10),
+        _AttentionCard(children: todo),
+      ],
+      const SizedBox(height: 16),
+      Row(children: [
+        Expanded(child: AppButton(label: '입고 취소', secondary: true, full: true, dense: true, onPressed: _askCancel)),
+        const SizedBox(width: 8),
+        Expanded(flex: 2, child: AppButton(label: '입고 확정 (재고에 반영)', full: true, dense: true, onPressed: _confirm)),
+      ]),
+    ]);
+  }
 
-        // ② 거래처: 승인 → 명세표 값으로 자동 등록 / 수정 → 거래처 등록 화면에서 확인 후 등록
-        _CheckRow(
-          no: 2,
-          title: '거래처 (공급자)',
-          value: supName.isEmpty ? '읽지 못함' : supName,
-          detail: [
-            if (ocr.supplierBiz != null) '사업자 ${ocr.supplierBiz}',
-            supplierOk ? '등록된 거래처: ${s.invoiceSupplier!.name}' : '거래처 목록에 없어요',
-          ].join(' · '),
-          state: supplierOk ? _Check.ok : (recipientDone ? _Check.fail : _Check.waiting),
-          stateText: supplierOk ? (s.supplierAutoAdded ? '새로 저장' : '등록됨') : (recipientDone ? '미등록' : null),
+  /// 노란 '확인할 것' 칸: 거래처 미등록 · 이름 못 읽은 줄 · 수량 못 읽은 줄 · 개당 무게 · 단위 환산 · 더 온 품목 · 단가 변동
+  List<Widget> _todoRows(BuildContext context, AppState s) {
+    final r = s.receipt;
+    return [
+      if (s.supplierBlock != null)
+        _TodoRow(
+          title: '거래처 등록 필요',
+          detail: s.supplierBlock!,
+          actions: [_TinyButton('거래처 등록', onTap: () => editInvoiceSupplier(context))],
         ),
-        // 명세표 값으로 자동 저장한 새 거래처: 전화번호 등은 나중에 [수정]에서
-        if (supplierOk && s.supplierAutoAdded) ...[
-          const SizedBox(height: 6),
-          Row(children: [
-            const Expanded(child: SubText('명세표의 상호·사업자번호로 거래처를 자동 저장했어요.')),
-            TextButton(
-              onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-                builder: (_) => SupplierEditScreen(supplierId: s.invoiceSupplier!.id, backLabel: '입고 검수'),
-              )),
-              child: const Text('수정', style: TextStyle(fontSize: 12.5)),
-            ),
-          ]),
-        ],
-        if (!supplierOk && recipientDone) ...[
-          const SizedBox(height: 10),
-          Row(children: [
-            Expanded(
-              child: AppButton(
-                label: '승인',
-                full: true,
-                dense: true,
-                onPressed: () {
-                  final err = s.approveInvoiceSupplier();
-                  toast(context, err ?? '거래처 ‘$supName’를 등록했어요.');
-                },
+      for (final (i, l) in r.lines.indexed)
+        if (!l.excluded) ...[
+          if (l.itemId == null || s.itemById(l.itemId!) == null)
+            _TodoRow(
+              title: AppState.invoiceNameReadable(AppState.lineItemName(l)) ? l.name : '품목명 확인 필요',
+              detail: [
+                if (l.spec.isNotEmpty && !_unitUnread(l)) l.spec,
+                if (!l.qtyUnread) _amountText(l, l.expected),
+                '이름을 못 읽었어요',
+              ].join(' · '),
+              actions: [
+                _TinyButton('이름 넣기', onTap: () => _nameLine(i, l)),
+                _TinyButton('제외', onTap: () => s.setLineExcluded(i, true)),
+              ],
+            )
+          else ...[
+            if (_unitUnread(l))
+              _TodoRow(
+                title: s.itemById(l.itemId!)!.name,
+                detail: '명세서에서 단위를 못 읽었어요${l.spec.isEmpty ? '' : ' (규격 ${l.spec})'}. 단위를 골라 주세요.',
+                actions: [_UnitDropdown(value: '선택', onChanged: (u) => s.setLineUnit(i, u))],
               ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(child: AppButton(label: '수정', secondary: true, full: true, dense: true, onPressed: () => editInvoiceSupplier(context))),
-          ]),
+            if (l.qtyUnread && l.actual <= 0)
+              _TodoRow(
+                title: s.itemById(l.itemId!)!.name,
+                detail: '명세서 수량을 못 읽었어요 · 위 받은 수량에 넣어 주세요',
+                actions: [_TinyButton('제외', onTap: () => s.setLineExcluded(i, true))],
+              ),
+            if (l.perPack == null && s.canAutoWeight(l))
+              Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: _AutoWeightRow(index: i, line: l))
+            else if (l.perPack == null)
+              _TodoRow(
+                title: s.itemById(l.itemId!)!.name,
+                detail: '명세서 단위(${l.unitText})를 재고 단위(${s.itemById(l.itemId!)!.unit})로 바꿀 수 없어요. 단위를 골라 주세요.',
+                actions: [_UnitDropdown(value: l.unitText, onChanged: (u) => s.setLineUnit(i, u))],
+              ),
+          ],
         ],
+      if (r.hasExcess)
+        _TodoRow(
+          title: '더 온 품목: ${r.activeLines.where((l) => l.diff > 0).map((l) => s.itemById(l.itemId ?? '')?.name ?? l.name).join(', ')}',
+          detail: '명세서보다 더 받은 수량을 어떻게 할까요?',
+          below: Wrap(spacing: 7, children: [
+            AppPill('초과분 수령', active: r.excess == 'accept', onTap: () => s.setExcess('accept')),
+            AppPill('초과분 반품', active: r.excess == 'return', onTap: () => s.setExcess('return')),
+          ]),
+        ),
+      if (s.priceChanges.isNotEmpty)
+        _TodoRow(title: '단가가 바뀌었어요 (안내)', detail: s.priceChanges.map(s.priceChangeText).join('\n')),
+    ];
+  }
+}
+
+/// 명세서 단위 칸을 못 읽은 줄: 규격(1L·15kg)은 있는데 단위가 비어서 '2ml'처럼 보임 → '확인할 것'에서 단위를 고름
+bool _unitUnread(ReceiptLine l) => l.unitLabel.isEmpty && l.basePerPack != 1;
+
+/// 명세서 수량 표시: "2병", 단위를 못 읽었으면 "2 × 1L"
+String _amountText(ReceiptLine l, int n) =>
+    _unitUnread(l) ? '$n × ${l.spec.isNotEmpty ? l.spec : '${fmt(l.basePerPack)}${l.baseUnit}'}' : '$n${l.unitText}';
+
+/// 맨 위 초록 띠
+class _DoneBanner extends StatelessWidget {
+  const _DoneBanner({required this.title, required this.lines});
+  final String title;
+  final List<String> lines;
+
+  @override
+  Widget build(BuildContext context) {
+    const fg = Color(0xFF197153);
+    return Container(
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: AppColors.tealBg,
+        border: Border.all(color: const Color(0xFFCAF0DF)),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Icon(Icons.check_circle_rounded, size: 18, color: fg),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: fg)),
+            for (final t in lines) ...[
+              const SizedBox(height: 2),
+              Text(t, style: const TextStyle(fontSize: 12, color: fg)),
+            ],
+          ]),
+        ),
       ]),
     );
   }
 }
 
-enum _Check { ok, approved, fail, waiting }
+/// 명세서 사진 작게 (누르면 크게)
+class _InvoiceThumbRow extends StatelessWidget {
+  const _InvoiceThumbRow({required this.path});
+  final String path;
 
-/// 검수 한 줄: 번호 · 상태 아이콘 · 제목/값 · 상태 배지
-class _CheckRow extends StatelessWidget {
-  const _CheckRow({required this.no, required this.title, required this.value, required this.detail, required this.state, required this.stateText});
-  final int no;
-  final String title, value, detail;
-  final String? stateText;
-  final _Check state;
+  @override
+  Widget build(BuildContext context) => AppCard(
+        padding: const EdgeInsets.all(10),
+        child: Row(children: [
+          _PhotoPreview(path: path, width: 56, height: 56, onTap: () => _showPhoto(context, path)),
+          const SizedBox(width: 12),
+          const Expanded(child: Text('찍은 명세서 (눌러서 크게 보기)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.ink))),
+        ]),
+      );
+}
+
+/// 명세서 칸: 거래처(이미 등록됨/새로 등록) · 날짜 · 번호 · 받는 업체 일치 · [수정]
+class _InvoiceSummaryCard extends StatelessWidget {
+  const _InvoiceSummaryCard({required this.photo});
+  final String? photo;
 
   @override
   Widget build(BuildContext context) {
-    final (icon, color, badge) = switch (state) {
-      _Check.ok => (Icons.check_circle, AppColors.teal, BadgeType.green),
-      _Check.approved => (Icons.verified_user, const Color(0xFFC98B18), BadgeType.yellow),
-      _Check.fail => (Icons.error, AppColors.red, BadgeType.red),
-      _Check.waiting => (Icons.schedule, AppColors.muted, BadgeType.gray),
-    };
-    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Icon(icon, color: color, size: 26),
-      const SizedBox(width: 10),
-      Expanded(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('$no. $title', style: const TextStyle(fontSize: 11.5, color: AppColors.muted, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 2),
-          Text(value, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: state == _Check.fail ? AppColors.red : AppColors.ink)),
-          if (detail.isNotEmpty) ...[
+    final s = context.watch<AppState>();
+    final r = s.receipt;
+    final sup = s.invoiceSupplier;
+    final name = sup?.name ?? (s.invoiceSupplierName.isEmpty ? '거래처를 못 읽었어요' : s.invoiceSupplierName);
+    final (badge, type) = sup == null
+        ? ('미등록', BadgeType.red)
+        : s.intakeNewSupplier != null
+            ? ('새로 등록', BadgeType.blue)
+            : ('이미 등록됨', BadgeType.green);
+    final recipient = s.recipientMatched ? ' · 받는 업체 일치' : (s.recipientConfirmed ? ' · 우리 매장 확인함' : '');
+    return AppCard(
+      padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+      child: Row(children: [
+        if (photo != null) ...[
+          _PhotoPreview(path: photo!, width: 52, height: 52, onTap: () => _showPhoto(context, photo!)),
+          const SizedBox(width: 12),
+        ],
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('명세서', style: TextStyle(fontSize: 11, color: AppColors.muted, fontWeight: FontWeight.w700)),
             const SizedBox(height: 2),
-            SubText(detail),
-          ],
-        ]),
-      ),
-      if (stateText != null) AppBadge(stateText!, type: badge),
-    ]);
+            Wrap(spacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              Text(name, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: AppColors.ink)),
+              AppBadge(badge, type: type),
+            ]),
+            const SizedBox(height: 2),
+            SubText('${r.date} · No.${r.id}$recipient'),
+            if (s.ocrFilledByApp.isNotEmpty) SubText('못 읽어서 앱이 채움: ${s.ocrFilledByApp.join(', ')}'),
+          ]),
+        ),
+        if (sup != null)
+          TextButton(
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => SupplierEditScreen(supplierId: sup.id, backLabel: '입고 검수'),
+            )),
+            child: const Text('수정', style: TextStyle(fontSize: 12.5)),
+          ),
+      ]),
+    );
   }
 }
 
-/// 2단계 품목 한 줄: 명세표 품목 → 우리 매장 품목 연결 상태 + 명세표 수량
-class _LineEditor extends StatelessWidget {
-  const _LineEditor({required this.index, required this.line});
+/// 받은 수량 한 줄: 품목 · 명세서 수량 · 재고에 더해질 양 · [−] 수량 [+]
+class _ReceivedRow extends StatelessWidget {
+  const _ReceivedRow({required this.index, required this.line});
   final int index;
   final ReceiptLine line;
 
@@ -936,83 +1069,141 @@ class _LineEditor extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
     final l = line;
-    final item = l.itemId == null ? null : s.itemById(l.itemId!);
-    final (badge, type) = l.excluded
-        ? ('제외', BadgeType.gray)
-        : item == null
-            ? ('미등록 품목', BadgeType.red)
-            : l.perPack == null
-                ? ('환산 불가', BadgeType.yellow)
-                : ('등록 품목', BadgeType.green);
+    final item = s.itemById(l.itemId!)!;
+    final isNew = s.intakeAddedItemIds.contains(item.id);
+    final d = l.diff;
+    final add = l.perPack == null ? null : s.receipt.acceptedOf(l) * l.perPack!;
+    final info = [
+      l.qtyUnread ? '명세서 수량 못 읽음' : '명세서 ${_amountText(l, l.expected)}',
+      if (add != null) '재고 +${fmt(add)}${item.unit}',
+    ].join(' · ');
+    final status = l.qtyUnread || d == 0 ? '' : (d < 0 ? '${_amountText(l, -d)} 덜 옴' : '${_amountText(l, d)} 더 옴');
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(l.name, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: l.excluded ? AppColors.muted : AppColors.ink)),
-              const SizedBox(height: 2),
-              SubText([
-                if (l.specText.isNotEmpty) l.specText,
-                if (item != null && !l.excluded) '→ ${item.name}${l.perPack == null ? '' : ' (1${l.unitText} = ${fmt(l.perPack!)}${item.unit})'}',
-              ].join('  ')),
+      child: Row(children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Wrap(spacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              Text(item.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: AppColors.ink)),
+              if (isNew) const AppBadge('새 품목', type: BadgeType.blue),
+              if (l.free) const AppBadge('덤', type: BadgeType.gray),
             ]),
-          ),
-          AppBadge(badge, type: type),
-          const SizedBox(width: 8),
-          QtyInput(
-            key: ValueKey('e-$index-${l.expected}'),
-            initial: l.expected < 0 ? '' : '${l.expected}',
-            suffix: '',
-            onChanged: (v) => s.setReceiptQty('e:$index', v),
-            onDone: s.refresh,
-          ),
-          _UnitDropdown(value: l.unitText, onChanged: (u) => s.setLineUnit(index, u)),
-        ]),
-        if (!l.excluded && item != null && l.perPack == null && s.canAutoWeight(l)) ...[
-          const SizedBox(height: 6),
-          _AutoWeightRow(index: index, line: l),
-        ],
-        // 등록된 품목: 덤 표시
-        if (!l.excluded && item != null) ...[
-          const SizedBox(height: 4),
-          Row(children: [
-            const Spacer(),
-            if (l.free) ...[
-              const AppBadge('덤·서비스 0원', type: BadgeType.blue),
-              TextButton(onPressed: () => s.setLineFree(index, false), child: const Text('덤 아님', style: TextStyle(fontSize: 12))),
-            ] else
-              TextButton(
-                onPressed: () => s.setLineFree(index, true),
-                child: Text(l.unitPrice == null ? '덤(0원)으로 표시' : '단가 ${fmt(l.unitPrice!)}원 · 덤 표시', style: const TextStyle(fontSize: 11.5)),
-              ),
+            const SizedBox(height: 2),
+            Text(info, style: const TextStyle(fontSize: 11.5, color: AppColors.muted)),
+            if (status.isNotEmpty)
+              Text(status, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.red)),
           ]),
-        ],
-        if (!l.excluded && item == null) ...[
-          const SizedBox(height: 8),
-          AppButton(
-            label: '새 품목으로 바로 등록',
-            full: true,
-            onPressed: () async {
-              final err = s.registerLineAsItem(index);
-              toast(context, err ?? '‘${l.name}’ 품목을 등록했어요.');
-            },
-          ),
-          const SizedBox(height: 6),
-          Row(children: [
-            Expanded(child: AppButton(label: '자세히 입력', secondary: true, full: true, onPressed: () => quickAddFromLine(context, l))),
-            const SizedBox(width: 8),
-            Expanded(child: AppButton(label: '제외', secondary: true, full: true, onPressed: () => s.setLineExcluded(index, true))),
-          ]),
-        ],
-        if (l.excluded)
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(onPressed: () => s.setLineExcluded(index, false), child: const Text('제외 취소', style: TextStyle(fontSize: 12))),
-          ),
+        ),
+        _StepButton(icon: Icons.remove, tooltip: '하나 빼기', onTap: l.actual > 0 ? () => s.setLineReceived(index, l.actual - 1) : null),
+        QtyInput(
+          key: ValueKey('rq-$index-${l.actual}'),
+          initial: '${l.actual}',
+          suffix: _unitUnread(l) ? '' : l.unitText,
+          onChanged: (v) {
+            s.setReceiptQty('a:$index', v);
+            if (l.qtyUnread) s.setReceiptQty('e:$index', v);
+          },
+          onDone: s.refresh,
+        ),
+        _StepButton(icon: Icons.add, tooltip: '하나 더하기', onTap: () => s.setLineReceived(index, l.actual + 1)),
       ]),
     );
   }
+}
+
+class _StepButton extends StatelessWidget {
+  const _StepButton({required this.icon, required this.tooltip, required this.onTap});
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+        tooltip: tooltip,
+        onPressed: onTap,
+        icon: Icon(icon, size: 18),
+        visualDensity: VisualDensity.compact,
+        style: IconButton.styleFrom(side: const BorderSide(color: AppColors.border), minimumSize: const Size(34, 34)),
+      );
+}
+
+/// 노란 '확인할 것' 칸 (확인할 것이 있을 때만)
+class _AttentionCard extends StatelessWidget {
+  const _AttentionCard({required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(16, 13, 12, 6),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          border: Border.all(color: const Color(0xFFFFE4B0)),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Row(children: [
+            Icon(Icons.warning_amber_rounded, size: 18, color: Color(0xFFB27812)),
+            SizedBox(width: 6),
+            Text('확인할 것', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: Color(0xFF8A5A00))),
+          ]),
+          const SizedBox(height: 6),
+          ...children,
+        ]),
+      );
+}
+
+/// '확인할 것' 한 줄: 제목 · 설명 · 버튼 (아래에 고르는 칸이 붙을 수 있음)
+class _TodoRow extends StatelessWidget {
+  const _TodoRow({required this.title, required this.detail, this.actions = const [], this.below});
+  final String title;
+  final String detail;
+  final List<Widget> actions;
+  final Widget? below;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        decoration: const BoxDecoration(border: Border(top: BorderSide(color: AppColors.divider))),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(title, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: AppColors.ink)),
+                const SizedBox(height: 2),
+                Text(detail, style: const TextStyle(fontSize: 11.5, color: AppColors.muted, height: 1.4)),
+              ]),
+            ),
+            for (final (i, a) in actions.indexed) ...[
+              if (i > 0) const SizedBox(width: 6),
+              a,
+            ],
+          ]),
+          if (below != null) ...[const SizedBox(height: 6), below!],
+        ]),
+      );
+}
+
+/// 줄 끝의 작은 버튼 ([이름 넣기], [제외] 등)
+class _TinyButton extends StatelessWidget {
+  const _TinyButton(this.label, {required this.onTap});
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => OutlinedButton(
+        onPressed: onTap,
+        style: OutlinedButton.styleFrom(
+          foregroundColor: AppColors.secondaryBtnFg,
+          side: const BorderSide(color: AppColors.border),
+          minimumSize: const Size(0, 32),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+          textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+        ),
+        child: Text(label),
+      );
 }
 
 /// 명세표 단위 고르기 (개·판·망·팩·병·봉·박스·kg·g·L·ml)

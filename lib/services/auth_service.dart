@@ -136,7 +136,7 @@ class AuthService {
     try {
       await _auth.sendPasswordResetEmail(email: email.trim());
     } on FirebaseAuthException catch (e) {
-      throw AuthFailure(_message(e.code));
+      throw AuthFailure(passwordResetMessage(e.code));
     }
   }
 
@@ -171,10 +171,7 @@ class AuthService {
       await user.reauthenticateWithCredential(EmailAuthProvider.credential(email: user.email!, password: password));
       await user.verifyBeforeUpdateEmail(newEmail.trim());
     } on FirebaseAuthException catch (e) {
-      if (e.code == 'wrong-password' || e.code == 'invalid-credential') {
-        throw const AuthFailure('현재 비밀번호가 맞지 않아요.');
-      }
-      throw AuthFailure(_message(e.code));
+      throw AuthFailure(emailChangeMessage(e.code));
     }
   }
 
@@ -244,6 +241,22 @@ class AuthService {
       throw AuthFailure('계정을 지우지 못했어요. ${_message(e.code)}');
     }
   }
+
+  // 중복 이메일 알림은 Firebase 콘솔의 '이메일 열거 보호'가 꺼져 있어야 옴
+  // (켜져 있으면 Firebase가 오류 없이 메일만 안 보내서, 앱은 '보냈어요'로 안내하게 됨)
+
+  /// 이메일 변경 요청 오류 문구: 다른 계정이 쓰는 이메일이면 '이미 사용 중'
+  static String emailChangeMessage(String code) => switch (code) {
+        'email-already-in-use' => '이미 사용 중인 이메일이에요.',
+        'wrong-password' || 'invalid-credential' => '현재 비밀번호가 맞지 않아요.',
+        _ => _message(code),
+      };
+
+  /// 비밀번호 재설정 오류 문구: 가입 안 된 이메일이면 '가입되지 않은 이메일'
+  static String passwordResetMessage(String code) => switch (code) {
+        'user-not-found' => '가입되지 않은 이메일이에요.',
+        _ => _message(code),
+      };
 
   static String _message(String code) => switch (code) {
         'email-already-in-use' => '이미 가입된 이메일이에요.',

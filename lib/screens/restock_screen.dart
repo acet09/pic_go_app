@@ -12,6 +12,8 @@ import 'settings_screen.dart' show SubPage;
 
 /// 발주: 부족 품목을 거래처별로 묶어 문자 초안 → [발주 문자 보내기] (앱이 직접 보내지 않음) → 입고 예정으로 저장
 /// 물건이 오면 입고 화면에서 [주문대로 입고] 한 번으로 끝난다.
+/// 수량 기본값 = 평소 발주량 (기록이 없으면 안전재고 2배까지).
+/// 품목 옆 ▲/▼ 배지 = 가락시장 시세가 3일 연속 오름/내림 (사실만 보여 주고 판단은 사장님).
 class RestockScreen extends StatefulWidget {
   const RestockScreen({super.key, this.backLabel = '홈'});
   final String backLabel;
@@ -52,7 +54,8 @@ class _RestockScreenState extends State<RestockScreen> {
     for (final x in s.lowItems) {
       final sup = s.supplierOfItem(x.id);
       _checked[x.id] = sup == null || sup.id == _supplierId;
-      _qty[x.id] = TextEditingController(text: fmt(s.restockQty(x)).replaceAll(',', ''));
+      // 평소 발주량(최근 10번 중 가장 많이 쓴 수량), 기록이 없으면 안전재고 2배까지
+      _qty[x.id] = TextEditingController(text: fmt(s.usualOrderQty(x) ?? s.restockQty(x)).replaceAll(',', ''));
     }
     _edited = false;
     _rebuildMessage(s);
@@ -130,7 +133,7 @@ class _RestockScreenState extends State<RestockScreen> {
       if (low.isEmpty) ...[
         const NoticeBox('안전재고보다 적은 품목이 없어요.', type: NoticeType.success),
         // 부족하지 않아도 시세는 볼 수 있게 (미리 살지는 사장님이 판단)
-        const MarketPriceCard(),
+        const PriceTrendCard(),
       ] else ...[
         AppCard(
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -148,7 +151,8 @@ class _RestockScreenState extends State<RestockScreen> {
               ),
             if (sup != null && sup.phone.trim().isEmpty)
               const SubText('전화번호 없음'),
-            const SmallTitle('발주 품목 (추천 수량 = 안전재고 2배까지)'),
+            const SmallTitle('발주 품목'),
+            const SubText('수량은 평소 발주량 (처음엔 안전재고 2배까지)'),
             for (final x in low)
               Row(children: [
                 Checkbox(
@@ -161,12 +165,13 @@ class _RestockScreenState extends State<RestockScreen> {
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text(x.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-                    SubText('재고 ${fmt(x.qty)}${x.unit} / 안전 ${fmt(x.safe)}${x.unit}'
-                        '${s.supplierOfItem(x.id) == null ? '' : ' · ${s.supplierOfItem(x.id)!.name}'}'),
-                    // 공공 도매 시세가 있는 품목이면 가격과 등락만 보여 줌
-                    if (s.marketOf(x) case final m?) SubText(marketLine(m)),
+                    // 다른 거래처 품목일 때만 거래처 이름
+                    SubText('재고 ${fmt(x.qty)} / ${fmt(x.safe)}${x.unit}'
+                        '${switch (s.supplierOfItem(x.id)) { final o? when o.id != _supplierId => ' · ${o.name}', _ => '' }}'),
                   ]),
                 ),
+                // 시세 3일 연속 오름·내림 (아니면 안 보임)
+                TrendBadge(s.trendOf(x)),
                 SizedBox(
                   width: 90,
                   child: TextField(
@@ -181,8 +186,8 @@ class _RestockScreenState extends State<RestockScreen> {
               ]),
           ]),
         ),
-        // 우리 품목 중 공공 도매 시세가 있는 것 (부족하지 않은 품목도 포함)
-        const MarketPriceCard(),
+        // 우리 품목의 최근 시세 흐름 (부족하지 않은 품목도 포함). 일별 시세가 없으면 예전 도매 시세 카드
+        const PriceTrendCard(),
         const SectionTitle('문자 내용'),
         AppCard(
           child: TextField(

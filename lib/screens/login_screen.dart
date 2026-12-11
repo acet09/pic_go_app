@@ -62,7 +62,7 @@ class _LoginScreenState extends State<LoginScreen> {
     }
     try {
       await AuthService.sendPasswordReset(address);
-      if (mounted) toast(context, '재설정 메일을 보냈어요. 메일함을 확인해 주세요.');
+      if (mounted) toast(context, '재설정 메일을 보냈어요.');
     } on AuthFailure catch (e) {
       if (mounted) toast(context, e.message);
     }

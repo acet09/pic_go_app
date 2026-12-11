@@ -1,6 +1,6 @@
 import 'dart:ui' show Rect;
 
-import 'package:flutter/foundation.dart' show debugPrint, kDebugMode;
+import 'package:flutter/foundation.dart' show debugPrint, kDebugMode, visibleForTesting;
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 
 /// 명세표에서 찾은 품목 한 줄
@@ -59,10 +59,12 @@ String specFromName(String name) {
 
 /// 거래명세표 사진을 읽은 결과
 class InvoiceOcrResult {
-  InvoiceOcrResult({required this.lineCount, this.supplier, this.supplierBiz, this.recipient, this.date, this.number, required this.items, required this.rawText});
+  InvoiceOcrResult(
+      {required this.lineCount, this.supplier, this.supplierBiz, this.supplierPhone, this.recipient, this.date, this.number, required this.items, required this.rawText});
   final int lineCount;
   final String? supplier; // 공급자 상호
   final String? supplierBiz; // 공급자 등록번호 (000-00-00000)
+  final String? supplierPhone; // 공급자 전화번호 (02-123-4567, 010-1234-5678). 팩스 번호는 뺌
   final String? recipient; // 공급받는자 상호 ("○○ 귀하")
   final String? date; // yyyy-MM-dd
   final String? number; // 명세표 번호
@@ -74,6 +76,7 @@ class InvoiceOcrResult {
         lineCount: lineCount,
         supplier: supplier,
         supplierBiz: supplierBiz,
+        supplierPhone: supplierPhone,
         recipient: recipient,
         date: date,
         number: number,
@@ -141,6 +144,12 @@ Future<InvoiceOcrResult> readInvoice(String imagePath, List<String> knownNames) 
     await recognizer.close();
   }
 }
+
+/// 테스트용: 사진 없이 (글자, 위치) 줄 목록으로 명세표 읽기
+@visibleForTesting
+InvoiceOcrResult parseInvoiceLines(List<(String, Rect)> lines, [List<String> knownNames = const [], List<(String, Rect)> words = const []]) =>
+    _parse([for (final (t, b) in lines) _Line(t, b)], lines.map((e) => e.$1).join('\n'), knownNames,
+        words: [for (final (t, b) in words) _Line(t, b)]);
 
 InvoiceOcrResult _parse(List<_Line> lines, String rawText, List<String> knownNames, {List<_Line> words = const []}) {
   final all = rawText.replaceAll('\n', ' ');
@@ -230,6 +239,27 @@ InvoiceOcrResult _parse(List<_Line> lines, String rawText, List<String> knownNam
   if (anchor != null) bizLines.sort((a, b) => dist(a, anchor).compareTo(dist(b, anchor)));
   final bizMatch = bizLines.isNotEmpty ? bizRe.firstMatch(bizLines.first.text) : bizRe.firstMatch(all);
   final supplierBiz = bizMatch == null ? null : '${bizMatch.group(1)}-${bizMatch.group(2)}-${bizMatch.group(3)}';
+
+  // 공급자 전화번호: 공급자 상호 칸에 가장 가까운 번호. 공급받는자(우리 매장) 칸 쪽 번호와 팩스 번호는 뺌
+  final phoneCands = <(_Line, String)>[];
+  for (final l in lines) {
+    if (l.compact.contains('귀하') || l.compact.contains('귀중')) continue;
+    final p = _phoneIn(l.text);
+    if (p == null) continue;
+    // 번호만 따로 읽힌 칸: 같은 줄 바로 왼쪽 칸이 '팩스'로 끝나면 팩스 번호
+    final left = _sameRow(lines, l).where((x) => x != l && x.cx < l.cx).toList()..sort((a, b) => b.cx.compareTo(a.cx));
+    if (left.isNotEmpty && _skipBeforePhone.hasMatch(left.first.text.replaceAll(RegExp(r'^.*\d'), ''))) continue;
+    phoneCands.add((l, p));
+  }
+  _Line? recvLab; // 공급받는자 칸의 상호 칸
+  if (recvAnchor != null) {
+    recvLab = (labels.where((l) => l != lab).toList()..sort((a, b) => dist(a, recvAnchor).compareTo(dist(b, recvAnchor)))).firstOrNull;
+  }
+  final (mineRef, theirRef) = lab != null && recvLab != null ? (lab, recvLab) : (lab ?? supAnchor, recvAnchor);
+  var phones = phoneCands;
+  if (mineRef != null && theirRef != null) phones = phones.where((c) => dist(c.$1, mineRef) <= dist(c.$1, theirRef)).toList();
+  if (mineRef != null) phones.sort((a, b) => dist(a.$1, mineRef).compareTo(dist(b.$1, mineRef)));
+  final supplierPhone = phones.firstOrNull?.$2;
 
   // 공급받는자(우리 매장) 상호: "픽고 샐러드키친 귀하" / "귀하"만 따로 읽히면 같은 줄 왼쪽 글자
   String? recipient;
@@ -371,14 +401,28 @@ InvoiceOcrResult _parse(List<_Line> lines, String rawText, List<String> knownNam
       }
       found.add((l.cy, readRow(l, stripTableMarks(name), inlineSpec, tail)));
     }
-    // 품목명은 못 읽고 규격만 읽힌 줄 ("양파 15kg" → "15kg"): 버리지 않고 '품목명 확인 필요'로 넣어 사장님이 고르게 함
+    // 품목명을 못 읽은 줄: 버리지 않고 '품목명 확인 필요'로 넣어 사장님이 이름을 적게 함 (품목이 말없이 빠지지 않게)
+    //  - 규격만 읽힌 줄 ("양파 15kg" → "15kg")
+    //  - 이름이 깨져 읽힌 줄 ("양파(국산) 15kg" → "gIH) 15kg"): 같은 행에 수량과 금액이 있을 때만 (표 안 메모·글자 조각은 뺌)
     final specOnly = RegExp(r'^\d[\d,.]*(kg|g|ml|l|구|개입)$', caseSensitive: false);
-    for (final l in lines) {
-      if (used.contains(l) || l.cy <= nameHeader.box.bottom || l.cy >= bottom - 2 || l.box.left >= nameHeader.box.right) continue;
-      if (!specOnly.hasMatch(l.compact)) continue;
+    final specTail = RegExp(r'(\d[\d,.]*\s*(?:kg|g|ml|l|구|개입))$', caseSensitive: false);
+    final unread = lines
+        .where((l) => !used.contains(l) && l.cy > nameHeader.box.bottom && l.cy < bottom - 2 && l.box.left < nameHeader.box.right)
+        .where((l) => _intOf(l.text) == null && _moneyOf(l.text) == null) // 번호·금액 칸 숫자는 품목 아님
+        .toList()
+      ..sort((a, b) => a.cy.compareTo(b.cy));
+    for (final l in unread) {
       if (found.any((f) => (f.$1 - l.cy).abs() < l.box.height * 0.6)) continue; // 이미 이름이 있는 행
+      final OcrItem item;
+      if (specOnly.hasMatch(l.compact)) {
+        item = readRow(l, '품목명 확인 필요', l.compact);
+      } else {
+        if (!RegExp(r'[가-힣A-Za-z]').hasMatch(l.compact)) continue;
+        item = readRow(l, '품목명 확인 필요', specTail.firstMatch(l.text.trim())?.group(1)?.replaceAll(' ', '') ?? '');
+        if (item.qty == null || (item.price == null && item.amount == null)) continue;
+      }
       used.add(l);
-      found.add((l.cy, readRow(l, '품목명 확인 필요', l.compact)));
+      found.add((l.cy, item));
     }
     found.sort((a, b) => a.$1.compareTo(b.$1));
     items.addAll(found.map((f) => f.$2));
@@ -398,6 +442,7 @@ InvoiceOcrResult _parse(List<_Line> lines, String rawText, List<String> knownNam
     lineCount: lines.length,
     supplier: _nullIfEmpty(stripTableMarks(supplier)),
     supplierBiz: supplierBiz,
+    supplierPhone: supplierPhone,
     recipient: _nullIfEmpty(stripTableMarks(recipient)),
     date: date,
     number: no,
@@ -407,6 +452,34 @@ InvoiceOcrResult _parse(List<_Line> lines, String rawText, List<String> knownNam
 }
 
 String? _nullIfEmpty(String? s) => s == null || s.isEmpty ? null : s;
+
+/// 전화번호 모양: "02-123-4567", "031)123-4567", "010 1234 5678", "01012345678", "1588-1234"
+/// (사업자번호 123-45-67890, 계좌번호처럼 뒤에 숫자가 더 붙은 것은 안 맞음)
+final _phoneRes = [
+  RegExp(r'(?<![\d-])(0\d{1,2})\s*[-.)\s]\s*(\d{3,4})\s*[-.\s]\s*(\d{4})(?![\d-])'),
+  RegExp(r'(?<![\d-])(01[016789])(\d{3,4})(\d{4})(?![\d-])'),
+  RegExp(r'(?<![\d-])(1[5-9]\d{2})\s*-\s*(\d{4})(?![\d-])'),
+];
+
+/// 번호 바로 앞에 이 글자가 있으면 전화번호가 아님 (팩스·계좌)
+final _skipBeforePhone = RegExp(r'팩\s*스|FAX|Fax|fax|F\s*[.:：]|계\s*좌|은\s*행');
+
+/// 한 줄에서 전화번호 찾기 (팩스·계좌 번호는 건너뜀): "전화 02-111-2222 팩스 02-111-3333" → "02-111-2222"
+String? _phoneIn(String text) {
+  final found = <(int, int, String)>[
+    for (final re in _phoneRes)
+      for (final m in re.allMatches(text)) (m.start, m.end, [for (var i = 1; i <= m.groupCount; i++) m.group(i)!].join('-')),
+  ]..sort((a, b) => a.$1.compareTo(b.$1));
+  var from = 0;
+  for (final (start, end, phone) in found) {
+    if (start < from) continue;
+    final before = text.substring(from, start);
+    from = end;
+    if (_skipBeforePhone.hasMatch(before)) continue;
+    return phone;
+  }
+  return null;
+}
 
 /// 명세표에 자주 쓰는 단위 (단위 칸에서 이 글자만 단위로 인정)
 const _unitWords = {

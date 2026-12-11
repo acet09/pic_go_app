@@ -169,11 +169,11 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('발주 화면: 부족 품목에 시세가 있으면 그 줄에도 한 줄', (tester) async {
+    testWidgets('발주 화면: 품목 줄에는 시세 문장을 넣지 않는다 (12/11 시안: ▲/▼ 배지만, test/daily_price_test.dart)', (tester) async {
       final s = demoWithMarket();
       s.itemById('onion')!.qty = 1000; // 안전재고 5,000g보다 적게
       await pump(tester, s, const RestockScreen());
-      expect(find.text('도매 시세 21,540원/15kg · 1주 전보다 +4% · 1개월 전보다 +13% (12/1 조사)'), findsOneWidget);
+      expect(find.textContaining('1주 전보다 +4%'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 

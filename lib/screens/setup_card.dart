@@ -11,7 +11,8 @@ import 'setup_photo.dart';
 
 /// 초기 가게정보 등록 카드: ① 거래처 → ② 재고 품목 → ③ 메뉴 (12/11 바코드 삭제)
 /// 로그인 후 홈에 보이고, 세 단계를 다 끝내면 '우리 가게' 카드로 바뀐다 (설정 > 초기 등록에서 다시 볼 수 있음).
-/// 지금 할 단계에 [직접 등록하기](기존 등록 화면)와 [촬영으로 등록](명세서 사진으로 채우기)이 있다. 메뉴는 명세서에 없어서 직접 등록만.
+/// 지금 할 단계에 [직접 등록하기](기존 등록 화면)와 [촬영으로 등록]이 있다. 메뉴는 명세서에 없어서 직접 등록만.
+/// [촬영으로 등록]은 명세서 한 장으로 거래처와 재고 품목을 한 번에 자동 등록한다 (① 거래처 ② 재고 품목이 함께 완료).
 class SetupCard extends StatelessWidget {
   const SetupCard({super.key});
 
@@ -25,7 +26,7 @@ class SetupCard extends StatelessWidget {
         done: s.setupSuppliersDone,
         status: '${s.suppliers.length}곳 등록됨',
         page: () => const SuppliersScreen(),
-        photo: registerSupplierByPhoto,
+        photo: registerByPhoto, // 명세서 한 장으로 거래처·재고 품목을 한 번에
       ),
       _Step(
         title: '재고 품목',
@@ -33,7 +34,7 @@ class SetupCard extends StatelessWidget {
         done: s.setupItemsDone,
         status: '품목 ${s.items.length}개',
         page: () => const ItemAddScreen(backLabel: '홈'),
-        photo: registerItemsByPhoto,
+        photo: registerByPhoto,
         // 등록을 끝낸 뒤 [수정]은 품목 추가 화면이 아니라 하단 '재고' 탭의 재고 관리 화면 그대로
         edit: (ctx) {
           Navigator.of(ctx).popUntil((r) => r.isFirst); // 설정 > 초기 등록에서 열었으면 닫고

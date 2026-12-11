@@ -16,7 +16,10 @@ class StoreData {
     this.deliveryPackBasis = 'menu',
     this.expected = const [],
     this.dailySummary = const {},
+    this.orderQtyLog = const {},
   });
+  /// 품목ID → 최근 발주 수량 (오래된 것 → 최근, 최대 10개)
+  final Map<String, List<double>> orderQtyLog;
   /// 재고 대시보드 그래프용 지난 날짜 금액 요약(만원): 'yyyymmdd' → [입고, 판매, 폐기, 파손·추가소모] (시연 데이터)
   final Map<String, List<double>> dailySummary;
   /// 입고 예정 명세표 (아직 입고 처리 전)
@@ -43,7 +46,7 @@ class StoreData {
 ///   (12/11 바코드 기능 삭제: 예전 users/{회원ID}/바코드 문서는 불러올 때 한 번 정리하고 지움)
 ///   users/{회원ID}/옵션규칙/{옵션명}  ← 제외품목ID ("양파 빼기" → 양파는 차감하지 않음)
 ///   users/{회원ID}/주문/{주문ID}      ← 웹 POS 주문 (상태: 접수 → 처리됨 / 재고부족)
-///   users/{회원ID} 문서의 '자주쓰는메뉴', '처리된주문' 필드
+///   users/{회원ID} 문서의 '자주쓰는메뉴', '처리된주문', '발주수량기록' 필드
 class StoreRepository {
   StoreRepository(this.uid);
   final String uid;
@@ -130,6 +133,10 @@ class StoreRepository {
         for (final MapEntry(:key, :value) in ((userDoc.data()?['대시보드일별금액'] as Map?) ?? const {}).entries)
           if (value is List && value.length == 4) '$key': [for (final v in value) v is num ? v.toDouble() : 0.0],
       },
+      orderQtyLog: {
+        for (final MapEntry(:key, :value) in ((userDoc.data()?['발주수량기록'] as Map?) ?? const {}).entries)
+          if (value is List) '$key': [for (final v in value) if (v is num) v.toDouble()],
+      },
     );
   }
 
@@ -180,8 +187,8 @@ class StoreRepository {
       },
       SetOptions(merge: true),
     );
-    // 날짜 요약은 통째로 바꿈 (merge로 쓰면 예전 날짜가 남음)
-    batch.update(_user, {'대시보드일별금액': data.dailySummary});
+    // 날짜 요약·발주 수량 기록은 통째로 바꿈 (merge로 쓰면 예전 값이 남음)
+    batch.update(_user, {'대시보드일별금액': data.dailySummary, '발주수량기록': data.orderQtyLog});
     await batch.commit();
   }
 
@@ -383,6 +390,10 @@ class StoreRepository {
 
   Future<void> saveFavorites(List<String> favorites) =>
       _user.set({'자주쓰는메뉴': favorites}, SetOptions(merge: true));
+
+  /// 품목별 최근 발주 수량 저장 (회원 문서의 '발주수량기록': 품목ID → 수량 목록)
+  Future<void> saveOrderQtyLog(Map<String, List<double>> map) =>
+      _user.set({'발주수량기록': map}, SetOptions(merge: true));
 
   // ---------------- 앱 모델 ↔ Firestore 문서 (필드 이름은 ERD 컬럼명 기준) ----------------
 

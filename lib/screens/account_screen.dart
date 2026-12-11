@@ -196,9 +196,7 @@ class _AccountScreenState extends State<AccountScreen> {
         _pw.clear();
         setState(() {
           _noticeError = false;
-          _notice = '업체명·전화번호를 저장했어요.\n'
-              '${_email.text.trim()}(으)로 인증 메일을 보냈어요. 메일의 링크를 누르면 이메일이 바뀌어요. '
-              '바뀐 뒤에는 새 이메일(또는 아이디)로 다시 로그인해 주세요.';
+          _notice = '인증 메일을 보냈어요. 링크를 누르면 이메일이 바뀌어요.';
         });
       } else {
         if (!mounted) return;

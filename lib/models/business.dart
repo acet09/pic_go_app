@@ -38,6 +38,9 @@ class ReceiptLine {
   /// 연결된 품목 재고단위로 바꾼 1단위 크기 (환산할 수 없으면 null) — AppState에서 채움
   double? perPack;
 
+  /// 명세서에서 수량을 읽지 못한 줄 (받은 수량을 넣으면 명세서 수량도 같이 채움)
+  bool qtyUnread = false;
+
   int get diff => actual - expected;
   String get unitText => unitLabel.isNotEmpty ? unitLabel : baseUnit;
   String get specText => [spec, if (unitLabel.isNotEmpty && spec != unitLabel) unitLabel].where((e) => e.isNotEmpty).join('/');
