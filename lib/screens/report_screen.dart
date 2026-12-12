@@ -104,7 +104,16 @@ class _SalesIntakeTab extends StatelessWidget {
     final s = context.watch<AppState>();
     final r = s.receipt;
     // 마지막으로 검수한 명세표의 품목들 (품목 수는 명세표마다 다름)
-    final rows = [for (final l in r.activeLines) (s.itemById(l.itemId ?? '')?.name ?? l.name, l.expected, l.actual, l.unitText)];
+    // 명세서로 한 번에 입고한 줄은 재고 단위(g)로 들고 있어서 "10kg / 9kg"처럼 (12/12)
+    final rows = [
+      for (final l in r.activeLines)
+        (
+          s.itemById(l.itemId ?? '')?.name ?? l.name,
+          l.expected,
+          l.actual,
+          l.stockMode ? '${AppState.lineQtyText(l, l.expected)} / ${AppState.lineQtyText(l, l.actual)}' : '${l.expected} / ${l.actual}${l.unitText}',
+        ),
+    ];
     // 저장된 입고 기록 기준 통계 (앱을 껐다 켜도 유지)
     final intakes = s.intakes;
     final mismatchIntakes = intakes.where((x) => x.mismatchCount > 0).length;
@@ -205,7 +214,7 @@ class _SalesIntakeTab extends StatelessWidget {
           if (!s.receiptApproved)
             const Padding(padding: EdgeInsets.only(top: 14), child: SubText('기록 없음'))
           else
-            for (final (name, exp, act, unit) in rows)
+            for (final (name, exp, act, label) in rows)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Row(children: [
@@ -218,7 +227,7 @@ class _SalesIntakeTab extends StatelessWidget {
                     ]),
                   ),
                   const SizedBox(width: 8),
-                  Text('$exp / $act$unit', style: const TextStyle(fontSize: 10, color: Color(0xFF8492A6))),
+                  Text(label, style: const TextStyle(fontSize: 10, color: Color(0xFF8492A6))),
                 ]),
               ),
         ]),

@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
 import 'package:app_picgo/models/business.dart';
+import 'package:app_picgo/models/item.dart';
 import 'package:app_picgo/screens/cost_screen.dart';
 import 'package:app_picgo/screens/home_screen.dart';
 import 'package:app_picgo/screens/intake_screen.dart';
@@ -13,9 +14,31 @@ import 'package:app_picgo/state/app_state.dart';
 
 /// 시연 데이터를 불러온 앱 상태 (Firestore 없이 메모리에서만)
 /// 시세는 빈 값으로 넣어 테스트 중에 서버를 부르지 않게 한다 (시세 테스트는 market_test.dart)
+/// 12/12 밤: 시연 데이터에서 '오늘 다온축산 입고 예정'이 빠져서, [주문대로 입고] 단가 테스트용으로 여기서 넣음
 AppState demoState() => AppState()
   ..loadDemo()
-  ..setMarketRows([]);
+  ..setMarketRows([])
+  ..expectedDeliveries = [daonToday()];
+
+/// 오늘 들어올 다온축산 명세표 (예전 시연 데이터와 같은 내용)
+ExpectedDelivery daonToday() {
+  final d = DateTime.now();
+  String two(int v) => v.toString().padLeft(2, '0');
+  return ExpectedDelivery(
+    supplierId: 'supB',
+    supplier: '다온축산',
+    invoiceNo: '2026-1127-21',
+    date: '${d.year}-${two(d.month)}-${two(d.day)}',
+    summary: '돼지등심 외 4품목',
+    lines: const [
+      ExpectedLine('pork', 3000),
+      ExpectedLine('bacon', 1000),
+      ExpectedLine('egg', 30),
+      ExpectedLine('butter', 900),
+      ExpectedLine('cream', 2000),
+    ],
+  );
+}
 
 /// 다온축산 [주문대로 입고]를 시작하고, 명세표에서 읽은 것처럼 단가를 붙인 뒤 승인
 String approveWithPrices(AppState s, Map<String, double> baseCosts) {
@@ -249,23 +272,23 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
     });
 
-    // 12/11 홈 개편: 원가 카드·단가 변동 알림 카드는 빠지고, '우리 가게' 카드의 [메뉴] 탭에 메뉴별 가격·원가·마진이 나온다
-    testWidgets('홈: 메뉴 탭에 메뉴별 원가·마진', (tester) async {
+    // 12/12: 홈 '우리 가게' [메뉴] 탭은 만들 수 있는 개수 · 판매 가격 · 오늘 판매만. 원가·마진은 메뉴 원가 화면에서
+    testWidgets('홈: 메뉴 탭에는 판매 가격만 (원가·마진 없음)', (tester) async {
       final s = demoState();
       await pump(tester, s, const Scaffold(body: HomeScreen()));
       await tester.tap(find.text('메뉴'));
       await tester.pump();
-      expect(find.text('13,000원 · 원가 3,425원 · 마진 74%'), findsOneWidget); // 크림파스타
+      expect(find.text('13,000원', findRichText: true), findsWidgets); // 크림파스타
+      expect(find.textContaining('원가'), findsNothing);
+      expect(find.textContaining('마진'), findsNothing);
     });
 
-    testWidgets('홈: 생크림 인상 뒤 메뉴 탭 원가가 바뀐다', (tester) async {
+    testWidgets('생크림 인상 뒤 메뉴 원가가 바뀐다', (tester) async {
       final s = demoState();
+      final pasta = menu(s, '크림파스타');
+      expect(s.menuCost(pasta).round(), 3425);
       approveWithPrices(s, {'cream': 7.7});
-      await pump(tester, s, const Scaffold(body: HomeScreen()));
-      await tester.tap(find.text('메뉴'));
-      await tester.pump();
-      expect(find.text('13,000원 · 원가 3,530원 · 마진 73%'), findsOneWidget); // 크림파스타 +105원
-      expect(find.text('13,000원 · 원가 3,425원 · 마진 74%'), findsNothing);
+      expect(s.menuCost(pasta).round(), 3530); // +105원
     });
 
     testWidgets('입고 완료 화면: 원가 변화 안내와 [메뉴 원가 보기]', (tester) async {

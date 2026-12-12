@@ -21,7 +21,8 @@ dependencies:
   cloud_firestore: ^7.1.0      # 회원 정보 DB
   firebase_ai: ^5.1.0          # AI 비서: Gemini (Firebase AI Logic · Gemini Developer API, 키는 앱에 넣지 않음)
   file_selector: ^1.1.0        # 사진 파일 고르기 (명세표·실물 사진 불러오기)
-  flutter_local_notifications: ^23.0.4  # 재고 부족 상단 알림
+  flutter_local_notifications: ^23.0.4  # 재고 부족·정기 발주일 상단 알림
+  timezone: ^0.11.2            # 정기 발주일 알림 예약 시각 (한국 시간)
   url_launcher: ^6.3.3         # 재입고 요청 문자 앱 열기
   image_picker: ^1.1.2         # 프로필 사진 (갤러리에서 고르기)
   geolocator: ^14.0.2          # 홈 상단 기온: 휴대폰 현재 위치

@@ -8,9 +8,14 @@ import 'settings_screen.dart' show SubPage;
 
 /// 도매 시세: 우리 매장 품목 중 공공 도매 시세가 있는 것만 모아 보는 화면.
 /// 가격과 등락만 보여 준다 (예측·주문량 권유 없음: 판단은 사장님).
+/// 12/12 밤: 일별 시세가 있으면 맨 위에 '시세 흐름' 그래프 카드 (발주 화면에서 옮겨 옴).
+/// 발주 화면의 시세 글자(▲14%)를 눌러 오면 그 품목이 맨 위.
 class MarketScreen extends StatelessWidget {
-  const MarketScreen({super.key, this.backLabel = '홈'});
+  const MarketScreen({super.key, this.backLabel = '홈', this.focusItemId});
   final String backLabel;
+
+  /// 맨 위에 보여 줄 품목 (발주 화면에서 누른 품목)
+  final String? focusItemId;
 
   @override
   Widget build(BuildContext context) {
@@ -18,6 +23,7 @@ class MarketScreen extends StatelessWidget {
     final none = s.marketItems.isEmpty && !s.marketLoading;
     return SubPage(backLabel: backLabel, title: '도매 시세', children: [
       const SubText('우리 매장 품목 중 공공 도매 시세가 있는 품목이에요. 가격과 오르내림만 보여 드려요.'),
+      if (s.trendItems.isNotEmpty) PriceTrendCard(firstItemId: focusItemId),
       const MarketPriceCard(),
       if (none && s.marketError == null) ...[
         const SizedBox(height: 12),

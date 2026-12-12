@@ -11,13 +11,18 @@ import 'menu_screens.dart';
 import 'setup_card.dart';
 import 'onboarding_screen.dart';
 import 'quick_menu.dart' show QuickMenuIcon, allQuickMenus, quickMenuById;
+import 'regular_orders.dart';
+import 'invoice_archive_screen.dart' show InvoiceArchiveScreen, supplierInvoiceCount;
 
 /// 새 페이지 공통 틀 (흰 배경 + 스크롤)
 class SubPage extends StatelessWidget {
-  const SubPage({super.key, required this.backLabel, required this.title, required this.children});
+  const SubPage({super.key, required this.backLabel, required this.title, required this.children, this.titleTrailing});
   final String backLabel;
   final String title;
   final List<Widget> children;
+
+  /// 제목 줄 오른쪽 끝에 붙는 것 (메뉴 추가의 숨은 명령 네모 등)
+  final Widget? titleTrailing;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -25,7 +30,7 @@ class SubPage extends StatelessWidget {
         body: SafeArea(
           child: ScreenScroll(children: [
             BackLink(backLabel, onTap: () => Navigator.pop(context)),
-            ScreenTitle(title),
+            ScreenTitle(title, trailing: titleTrailing),
             const SizedBox(height: 18),
             ...children,
           ]),
@@ -204,49 +209,127 @@ class _SettingsGroupState extends State<_SettingsGroup> {
   }
 }
 
-/// 거래처 관리: 거래처 카드 목록. 카드를 누르면 수정 페이지, 아래 버튼으로 새 거래처 등록
-class SuppliersScreen extends StatelessWidget {
-  const SuppliersScreen({super.key});
+/// 거래처 관리: [거래처 | 정기 발주] 탭 (12/12)
+/// - 거래처: 거래처 카드 목록. 카드를 누르면 수정 페이지, 아래 버튼으로 새 거래처 등록
+/// - 정기 발주: 요일별로 거래처마다 정한 정기 발주 ([RegularOrdersView])
+class SuppliersScreen extends StatefulWidget {
+  const SuppliersScreen({super.key, this.initialTab = 0});
+
+  /// 0 = 거래처, 1 = 정기 발주
+  final int initialTab;
+
+  static const tabLabels = ['거래처', '정기 발주'];
+
+  @override
+  State<SuppliersScreen> createState() => _SuppliersScreenState();
+}
+
+class _SuppliersScreenState extends State<SuppliersScreen> {
+  late int _tab = widget.initialTab.clamp(0, 1);
 
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
     return SubPage(backLabel: '설정 목록', title: '거래처 관리', children: [
-      AppCard(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
-        child: s.suppliers.isEmpty
-            ? const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: SubText('등록된 거래처가 없습니다.'))
-            : Column(children: [
-                for (final (i, x) in s.suppliers.indexed)
-                  ListRow(
-                    title: x.name,
-                    subtitle: [
-                      x.businessType.isEmpty ? '미분류' : x.businessType,
-                      x.phone.isEmpty ? '전화번호 없음' : x.phone,
-                      if (x.bizNumber.isNotEmpty) '사업자 ${x.bizNumber}',
-                    ].join(' · '),
-                    trailing: const Icon(Icons.chevron_right, color: AppColors.navInactive, size: 20),
-                    showDivider: i < s.suppliers.length - 1,
-                    onTap: () => _open(context, SupplierEditScreen(supplierId: x.id)),
-                  ),
-              ]),
-      ),
-      const SizedBox(height: 18),
-      AppButton(
-        label: '거래처 추가',
-        full: true,
-        icon: const Icon(Icons.add, size: 18),
-        onPressed: () => _open(context, const SupplierEditScreen()),
-      ),
+      _SupplierTabs(index: _tab, onChanged: (i) => setState(() => _tab = i)),
+      const SizedBox(height: 14),
+      if (_tab == 1)
+        const RegularOrdersView()
+      else ...[
+        AppCard(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
+          child: s.suppliers.isEmpty
+              ? const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: SubText('등록된 거래처가 없습니다.'))
+              : Column(children: [
+                  for (final (i, x) in s.suppliers.indexed)
+                    ListRow(
+                      title: x.name,
+                      subtitle: [
+                        x.businessType.isEmpty ? '미분류' : x.businessType,
+                        x.phone.isEmpty ? '전화번호 없음' : x.phone,
+                        if (x.bizNumber.isNotEmpty) '사업자 ${x.bizNumber}',
+                      ].join(' · '),
+                      // 12/12: 정기 발주 요일·시간을 함께 ("발주 매주 월·목 오전 9:00", 묶음이 여럿이면 "월 오전 9:00 채소 · 금 오전 10:00 육류")
+                      extra: Builder(builder: (_) {
+                        final t = AppState.orderPlansText(x);
+                        return Text(
+                          t.isEmpty ? '발주 일정 없음' : (t.startsWith('매주') ? '발주 $t' : t),
+                          style: TextStyle(
+                              fontSize: 11.5, fontWeight: t.isEmpty ? FontWeight.w500 : FontWeight.w700, color: t.isEmpty ? AppColors.muted : AppColors.blue),
+                        );
+                      }),
+                      trailing: const Icon(Icons.chevron_right, color: AppColors.navInactive, size: 20),
+                      showDivider: i < s.suppliers.length - 1,
+                      onTap: () => _open(context, SupplierEditScreen(supplierId: x.id)),
+                    ),
+                ]),
+        ),
+        const SizedBox(height: 18),
+        AppButton(
+          label: '거래처 추가',
+          full: true,
+          icon: const Icon(Icons.add, size: 18),
+          onPressed: () => _open(context, const SupplierEditScreen(photo: true)),
+        ),
+      ],
     ]);
   }
+}
+
+/// 탭 선택 줄: [거래처][정기 발주]
+class _SupplierTabs extends StatelessWidget {
+  const _SupplierTabs({required this.index, required this.onChanged});
+  final int index;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          border: Border.all(color: AppColors.border),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Row(children: [
+          for (final (i, label) in SuppliersScreen.tabLabels.indexed)
+            Expanded(
+              child: Material(
+                color: i == index ? AppColors.blue : Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () => onChanged(i),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Text(
+                      label,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: i == index ? Colors.white : AppColors.muted),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ]),
+      );
 }
 
 /// 거래처 등록·수정 페이지. supplierId가 없으면 새 거래처 등록, 있으면 그 거래처 수정
 class SupplierEditScreen extends StatefulWidget {
   const SupplierEditScreen(
-      {super.key, this.supplierId, this.initialName = '', this.initialBiz = '', this.initialPhone = '', this.backLabel = '거래처 관리', this.notice});
+      {super.key,
+      this.supplierId,
+      this.initialName = '',
+      this.initialBiz = '',
+      this.initialPhone = '',
+      this.backLabel = '거래처 관리',
+      this.notice,
+      this.photo = false});
   final String? supplierId;
+
+  /// 맨 위 [사진으로 등록]: 입고 탭(입고 검수)으로 가서 명세서를 찍으면 거래처·품목 자동 등록 + 바로 입고 (12/12).
+  /// 거래처 관리의 [거래처 추가]에서만 (명세서 화면에서 넘어온 등록·수정 화면에는 없음)
+  final bool photo;
 
   /// 새 거래처: 명세표에서 읽은 값 미리 채우기
   final String initialName;
@@ -274,6 +357,7 @@ class _SupplierEditScreenState extends State<SupplierEditScreen> {
 
   /// 드롭다운에서 고른 값 ('' = 아직 선택 안 함, _otherCategory = 직접 입력)
   String _category = '';
+
 
   bool get _isNew => widget.supplierId == null;
 
@@ -324,6 +408,19 @@ class _SupplierEditScreenState extends State<SupplierEditScreen> {
     Navigator.pop(context);
   }
 
+  /// [사진으로 등록] (12/12): 따로 등록 화면을 열지 않고 입고 검수(입고 탭 촬영)로 보냄.
+  /// 명세서로 한 번에 입고가 새 거래처·새 품목을 자동 등록하고 받은 수량을 재고에 넣음
+  void _byPhoto() {
+    final s = context.read<AppState>();
+    if (s.receiptApproved) {
+      s.startNewIntake(); // 지난 입고 완료 화면이면 새 촬영 화면으로
+    } else {
+      s.setTab(AppState.tabIntake); // 하던 입고가 있으면 그 화면 그대로
+    }
+    Navigator.popUntil(context, (r) => r.isFirst);
+    toast(context, '명세서를 찍으면 거래처·품목이 자동으로 등록되고 바로 입고 검수로 이어져요.');
+  }
+
   Future<void> _delete() async {
     final ok = await confirmDialog(context, '$_originalName 거래처를 삭제할까요?');
     if (!ok || !mounted) return;
@@ -341,6 +438,10 @@ class _SupplierEditScreenState extends State<SupplierEditScreen> {
         text: widget.notice ?? (_isNew ? '새 거래처를 등록하는 화면이에요.' : '‘$_originalName’ 정보를 수정하는 화면이에요.'),
       ),
       const SizedBox(height: 14),
+      if (_isNew && widget.photo) ...[
+        _PhotoRegisterTile(onTap: _byPhoto),
+        const _OrDivider('또는 직접 입력'),
+      ],
       AppCard(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           LabeledField(label: '거래처 이름', controller: _name, hint: '예: 한빛식자재'),
@@ -360,6 +461,15 @@ class _SupplierEditScreenState extends State<SupplierEditScreen> {
             }),
           ),
           if (_category == _otherCategory) LabeledField(label: '사업 분류 직접 입력', controller: _type, hint: '예: 제과 재료'),
+          // 12/12: 정기 발주는 거래처 관리 › [정기 발주] 탭에서. 여기엔 한 줄만 (누르면 이 거래처 정기 발주 페이지)
+          if (!_isNew) ...[
+            const FieldLabel('정기 발주'),
+            _RegularOrderLink(supplierId: widget.supplierId!),
+            // 12/12: 이 거래처 명세서 (명세서 보관함을 이 거래처로 걸러서)
+            const SizedBox(height: 12),
+            const FieldLabel('명세서'),
+            _InvoiceArchiveLink(supplier: _originalName),
+          ],
         ]),
       ),
       const SizedBox(height: 14),
@@ -370,6 +480,131 @@ class _SupplierEditScreenState extends State<SupplierEditScreen> {
       ],
     ]);
   }
+}
+
+/// 거래처 수정의 정기 발주 한 줄: "월 오전 9:00 유제품 · 금 오전 10:00 육류 ›" (없으면 "정기 발주 없음"). 누르면 [RegularOrdersScreen]
+class _RegularOrderLink extends StatelessWidget {
+  const _RegularOrderLink({required this.supplierId});
+  final String supplierId;
+
+  @override
+  Widget build(BuildContext context) {
+    final sup = context.watch<AppState>().suppliers.where((x) => x.id == supplierId).firstOrNull;
+    final t = sup == null ? '' : AppState.orderPlansText(sup);
+    return Material(
+      color: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: Color(0xFFDCE5F0))),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => _open(context, RegularOrdersScreen(supplierId: supplierId)),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          child: Row(children: [
+            const Icon(Icons.event_repeat_rounded, size: 19, color: AppColors.blue),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                t.isEmpty ? '정기 발주 없음 · 눌러서 정하기' : t,
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: t.isEmpty ? AppColors.muted : AppColors.ink),
+              ),
+            ),
+            const Icon(Icons.chevron_right, color: AppColors.navInactive),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// 거래처 수정의 "이 거래처 명세서 n장 ›" 한 줄. 누르면 명세서 보관함을 이 거래처로 걸러서 엶
+class _InvoiceArchiveLink extends StatelessWidget {
+  const _InvoiceArchiveLink({required this.supplier});
+  final String supplier;
+
+  @override
+  Widget build(BuildContext context) {
+    final n = supplierInvoiceCount(context.watch<AppState>(), supplier);
+    return Material(
+      color: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: Color(0xFFDCE5F0))),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => _open(context, InvoiceArchiveScreen(supplier: supplier, backLabel: '거래처 수정')),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          child: Row(children: [
+            const Icon(Icons.description_outlined, size: 19, color: AppColors.blue),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                n == 0 ? '이 거래처 명세서 없음' : '이 거래처 명세서 $n장',
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: n == 0 ? AppColors.muted : AppColors.ink),
+              ),
+            ),
+            const Icon(Icons.chevron_right, color: AppColors.navInactive),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// 새 거래처 등록 맨 위 [사진으로 등록] 칸 (카메라 아이콘 · 이름 · 설명 · ›)
+class _PhotoRegisterTile extends StatelessWidget {
+  const _PhotoRegisterTile({required this.onTap});
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+        color: AppColors.quickBlueBg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: Color(0xFFC9D9FB)),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+            child: Row(children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(color: AppColors.blue, borderRadius: BorderRadius.circular(11)),
+                child: const Icon(Icons.photo_camera_rounded, color: Colors.white, size: 21),
+              ),
+              const SizedBox(width: 12),
+              const Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('사진으로 등록', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AppColors.quickBlueFg)),
+                  SizedBox(height: 2),
+                  Text('명세서 한 장으로 거래처·품목을 한 번에', style: TextStyle(fontSize: 12, color: AppColors.blue)),
+                ]),
+              ),
+              const Icon(Icons.chevron_right_rounded, color: AppColors.blue),
+            ]),
+          ),
+        ),
+      );
+}
+
+/// ───── 또는 직접 입력 ─────
+class _OrDivider extends StatelessWidget {
+  const _OrDivider(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Row(children: [
+          const Expanded(child: Divider(color: AppColors.border)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Text(text, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.muted)),
+          ),
+          const Expanded(child: Divider(color: AppColors.border)),
+        ]),
+      );
 }
 
 /// 등록(초록) / 수정(파랑) 구분 띠

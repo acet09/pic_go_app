@@ -11,8 +11,11 @@ import 'stock_screen.dart' show timeText;
 /// 추가 소모·폐기 입력 (POS 주문 차감 외에 "조리 실수 1개 → 5개" 같은 경우)
 /// 레시피 차감으로 잡히지 않은 사용량을 품목별로 직접 빼고, 사유와 함께 재고 이력에 남긴다.
 class UsageScreen extends StatefulWidget {
-  const UsageScreen({super.key, this.backLabel = '홈', this.itemId});
+  const UsageScreen({super.key, this.backLabel = '홈', this.itemId, this.waste = false});
   final String backLabel;
+
+  /// true면 '폐기'를 고른 채로 엶 (홈 품목 탭 [폐기 등록], 12/12)
+  final bool waste;
 
   /// 품목 상세에서 열면 그 품목을 미리 선택
   final String? itemId;
@@ -31,6 +34,7 @@ class _UsageScreenState extends State<UsageScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.waste) _kind = 'waste';
     final items = context.read<AppState>().items;
     if (widget.itemId != null && items.any((x) => x.id == widget.itemId)) {
       _itemId = widget.itemId!;

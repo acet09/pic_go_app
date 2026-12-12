@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../models/business.dart';
 import '../models/item.dart';
@@ -165,7 +166,7 @@ class StoreRepository {
       }
     }
     for (final s in data.suppliers) {
-      batch.set(_suppliers.doc(s.id), _supplierTo(s));
+      batch.set(_suppliers.doc(s.id), supplierToMap(s));
     }
     for (final x in data.items) {
       batch.set(_items.doc(x.id), _itemTo(x));
@@ -198,7 +199,7 @@ class StoreRepository {
   Future<void> upsertSuppliers(Iterable<Supplier> list) async {
     final batch = _db.batch();
     for (final s in list) {
-      batch.set(_suppliers.doc(s.id), _supplierTo(s));
+      batch.set(_suppliers.doc(s.id), supplierToMap(s));
     }
     await batch.commit();
   }
@@ -350,6 +351,8 @@ class StoreRepository {
         '처리시간초': r.seconds,
         '덤품목': r.freeItems,
         '명세표지문': r.fingerprint,
+        '입고품목': r.items,
+        '금액': r.amount,
         '승인일시': Timestamp.fromDate(r.time),
       };
 
@@ -367,6 +370,8 @@ class StoreRepository {
           seconds: _num(d.data()['처리시간초']).toInt(),
           freeItems: ((d.data()['덤품목'] as List?) ?? const []).whereType<String>().toList(),
           fingerprint: (d.data()['명세표지문'] ?? '') as String,
+          items: ((d.data()['입고품목'] as List?) ?? const []).whereType<String>().toList(),
+          amount: _num(d.data()['금액']).toInt(),
           time: (d.data()['승인일시'] as Timestamp?)?.toDate() ?? DateTime.now(),
         ),
     ];
@@ -397,24 +402,80 @@ class StoreRepository {
 
   // ---------------- 앱 모델 ↔ Firestore 문서 (필드 이름은 ERD 컬럼명 기준) ----------------
 
-  static Map<String, dynamic> _supplierTo(Supplier s) => {
+  static String _hhmm(int minute) => '${(minute ~/ 60).toString().padLeft(2, '0')}:${(minute % 60).toString().padLeft(2, '0')}';
+
+  /// 거래처 → Firestore 문서. 정기 발주 묶음은 '정기발주'에, 예전 앱이 읽을 수 있게 '발주요일'(합친 요일)·'발주시간'(첫 묶음)도 같이 씀
+  @visibleForTesting
+  static Map<String, dynamic> supplierToMap(Supplier s) => {
         '거래처ID': s.id,
         '거래처명': s.name,
         '전화번호': s.phone,
         '사업분류': s.businessType,
         '사업자등록번호': s.bizNumber,
+        '발주요일': s.orderDays,
+        '발주시간': _hhmm(s.orderMinute),
+        '정기발주': [
+          for (final p in s.orderPlans)
+            {
+              'ID': p.id,
+              '이름': p.name,
+              '요일': p.days,
+              '시간': _hhmm(p.minute),
+              '품목ID': p.itemIds,
+              '수량': {for (final id in p.itemIds) if ((p.qty[id] ?? 0) > 0) id: p.qty[id]},
+              if (p.allItems) '전체품목': true,
+            },
+        ],
       };
 
-  static Supplier _supplierFrom(QueryDocumentSnapshot<Map<String, dynamic>> d) {
-    final m = d.data();
+  /// "09:00" → 540 (없거나 잘못된 값이면 오전 9:00)
+  static int _orderMinuteFrom(Object? v) {
+    final m = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch('${v ?? ''}'.trim());
+    if (m == null) return Supplier.defaultOrderMinute;
+    final h = int.parse(m.group(1)!), mm = int.parse(m.group(2)!);
+    return h < 24 && mm < 60 ? h * 60 + mm : Supplier.defaultOrderMinute;
+  }
+
+  static List<int> _daysFrom(Object? v) => [
+        for (final d in (v is List ? v : const []))
+          if (d is num && d >= 1 && d <= 7) d.toInt(),
+      ]..sort();
+
+  /// Firestore 문서 → 거래처. '정기발주'가 없는 예전 문서는 '발주요일'·'발주시간'을 '전체 품목' 묶음 1개로 옮김
+  @visibleForTesting
+  static Supplier supplierFromMap(String id, Map<String, dynamic> m) {
+    final plans = m['정기발주'];
     return Supplier(
-      id: d.id,
+      id: id,
       name: (m['거래처명'] ?? '') as String,
       phone: (m['전화번호'] ?? '') as String,
       businessType: (m['사업분류'] ?? '') as String,
       bizNumber: (m['사업자등록번호'] ?? '') as String,
+      orderDays: _daysFrom(m['발주요일']),
+      orderMinute: _orderMinuteFrom(m['발주시간']),
+      orderPlans: plans is! List
+          ? null
+          : [
+              for (final (i, p) in plans.indexed)
+                if (p is Map)
+                  OrderPlan(
+                    id: '${p['ID'] ?? 'plan$i'}',
+                    name: '${p['이름'] ?? ''}',
+                    days: _daysFrom(p['요일']),
+                    minute: _orderMinuteFrom(p['시간']),
+                    itemIds: [for (final x in (p['품목ID'] is List ? p['품목ID'] as List : const [])) '$x'],
+                    qty: {
+                      if (p['수량'] is Map)
+                        for (final MapEntry(:key, :value) in (p['수량'] as Map).entries)
+                          if (value is num && value > 0) '$key': value.toDouble(),
+                    },
+                    allItems: p['전체품목'] == true,
+                  ),
+            ],
     );
   }
+
+  static Supplier _supplierFrom(QueryDocumentSnapshot<Map<String, dynamic>> d) => supplierFromMap(d.id, d.data());
 
   static Map<String, dynamic> _itemTo(Item x) => {
         '품목ID': x.id,

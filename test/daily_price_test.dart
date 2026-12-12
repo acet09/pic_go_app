@@ -130,6 +130,10 @@ void main() {
         ..setMarketRows([])
         ..loadDemo();
       final onion = s.itemById('onion')!;
+      // 시연 데이터는 지난 입고량으로 평소 발주량을 채움 (토마토 50개, 양파 15kg)
+      expect(s.usualOrderQty(s.itemById('tomato')!), 50);
+      expect(s.usualOrderQty(onion), 15000);
+      s.orderQtyLog.clear();
       expect(s.usualOrderQty(onion), isNull);
       s.addOrder(null, [(onion, 15000)]);
       s.addOrder(null, [(onion, 20000)]);
@@ -159,25 +163,69 @@ void main() {
       ..loadDemo()
       ..setPriceTrends(fixtureTrends());
 
-    testWidgets('품목 옆 ▲/▼ 3일 배지와 시세 흐름 카드', (tester) async {
+    testWidgets('시세는 품목 이름 옆 글자로 (12/12 밤, 1주 전 대비) · 아래 시세 흐름 카드는 없음', (tester) async {
       final s = demo();
       s.itemById('onion')!.qty = 1000; // 안전재고보다 적게
       s.itemById('tomato')!.qty = 5;
       await pump(tester, s);
-      expect(find.text('▲ 3일 +13%'), findsOneWidget);
-      expect(find.text('▼ 3일 -12%'), findsOneWidget);
-      expect(find.text('시세 흐름 (참고)'), findsOneWidget);
-      expect(find.text('도매 시세 (참고)'), findsNothing); // 일별 시세가 있으면 예전 카드 대신
-      expect(find.text('1,436원'), findsOneWidget);
-      expect(find.text('3일 연속 상승'), findsOneWidget);
-      expect(find.text('3일 연속 하락'), findsOneWidget);
-      expect(find.text('전날보다 +4%'), findsOneWidget);
-      expect(find.text('1주 전 +9%'), findsOneWidget);
-      expect(find.textContaining('토마토 · 가락 · 12/10'), findsOneWidget); // 품목 이름(완숙토마토)과 시세 이름이 다르면 같이 표시
+      // 이름 옆: 양파 1,320 → 1,436 (+9%) · 토마토 3,450 → 2,960 (−14%) · 마늘 9,100 → 9,170 (+1%)
+      Finder rowOf(String name) => find.ancestor(of: find.text(name), matching: find.byType(InkWell)).first;
+      expect(find.descendant(of: rowOf('양파'), matching: find.text('▲9%')), findsOneWidget);
+      expect(find.descendant(of: rowOf('완숙토마토'), matching: find.text('▼14%')), findsOneWidget);
+      expect(find.descendant(of: rowOf('마늘'), matching: find.text('▲1%')), findsOneWidget);
+      // 시세가 없는 품목(바질)은 글자 없음
+      expect(find.descendant(of: rowOf('바질'), matching: find.textContaining('%')), findsNothing);
+      // 12/12 밤: ▲▼ 설명 · 출처 줄 없음 (출처는 도매 시세 화면에)
+      expect(find.textContaining('▲▼는'), findsNothing);
+      expect(find.textContaining('한국농수산식품유통공사'), findsNothing);
+      // 예전 카드 · 흐름선 · 배지는 없음
+      expect(find.text('시세 흐름 (참고)'), findsNothing);
+      expect(find.text('도매 시세 (참고)'), findsNothing);
+      expect(find.text('1,436원'), findsNothing);
+      expect(find.text('3일 연속 상승'), findsNothing);
+      expect(find.text('1주 전 +9%'), findsNothing);
       expect(find.textContaining('경매'), findsNothing);
       for (final word in ['권장', '추천드', '넉넉히', '미리 주문', '오를 것', '내릴 것', '예상']) {
         expect(find.textContaining(word), findsNothing, reason: '"$word" 같은 권유·예측 문구가 있으면 안 됨');
       }
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('시세 글자 ▲9%를 누르면 도매 시세 화면 · 그 품목의 시세 흐름 그래프가 맨 위 (줄 체크는 그대로)', (tester) async {
+      final s = demo();
+      s.itemById('onion')!.qty = 1000;
+      s.itemById('tomato')!.qty = 5;
+      await pump(tester, s);
+      final onionChecked = find.byKey(const ValueKey('qty-onion'));
+      expect(onionChecked, findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('pct-onion')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('도매 시세'), findsOneWidget);
+      expect(find.text('시세 흐름 (참고)'), findsOneWidget);
+      expect(find.text('1,436원'), findsOneWidget); // 양파 시세 줄
+      // 양파가 토마토 · 마늘보다 위
+      double y(String t) => tester.getTopLeft(find.text(t).first).dy;
+      expect(y('양파'), lessThan(y('완숙토마토')));
+      expect(y('양파'), lessThan(y('마늘')));
+      expect(find.textContaining('한국농수산식품유통공사'), findsWidgets); // 출처는 여기
+      // 뒤로 가면 발주 화면 그대로 (양파 체크도 그대로)
+      tester.state<NavigatorState>(find.byType(Navigator)).pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(onionChecked, findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('시세를 아직 못 받았으면 글자 · 출처 줄 · ▲▼ 설명 모두 없음', (tester) async {
+      final s = AppState()
+        ..setMarketRows([])
+        ..loadDemo();
+      s.itemById('tomato')!.qty = 5;
+      await pump(tester, s);
+      expect(find.textContaining('%'), findsNothing);
+      expect(find.textContaining('시세'), findsNothing);
+      expect(find.text('완숙토마토'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -186,6 +234,7 @@ void main() {
       final onion = s.itemById('onion')!..qty = 1000;
       s.addOrder(null, [(onion, 7000)]);
       s.addOrder(null, [(onion, 7000)]);
+      s.expectedDeliveries.clear(); // 받은 셈 치고 (입고 예정이 남아 있으면 발주 목록에서 빠짐)
       await pump(tester, s);
       expect(find.widgetWithText(TextField, '7000'), findsOneWidget);
       expect(tester.takeException(), isNull);

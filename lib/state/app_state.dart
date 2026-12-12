@@ -9,6 +9,7 @@ import '../models/market.dart';
 import '../services/auth_service.dart' show Member;
 import '../services/daily_price_service.dart';
 import '../services/market_price_service.dart';
+import '../services/invoice_ai.dart';
 import '../services/invoice_ocr.dart';
 import '../services/llm_service.dart';
 import '../services/notify_service.dart';
@@ -199,26 +200,64 @@ class AppState extends ChangeNotifier {
       );
 
   /// 발표·시연용 예시 데이터 (설정 > 시연 데이터 불러오기)
-  StoreData _demoStore() => StoreData(
-        items: seedItems(),
-        suppliers: defaultSuppliers(),
+  StoreData _demoStore() => _demoStoreOf(seedItems());
+
+  StoreData _demoStoreOf(List<Item> items) => StoreData(
+        items: items,
+        suppliers: _demoSuppliers(items),
         menus: defaultMenus(),
         favorites: [...defaultFavorites],
         optionRules: defaultOptionRules(),
         deliveryPackItemId: 'container',
         deliveryPackBasis: 'menu',
-        // 오늘 들어올 명세표 2장 (시연용 명세표 v5와 같은 거래처·번호). 입고 승인하면 하나씩 빠짐
-        expected: [
-          ExpectedDelivery(supplierId: 'supA', supplier: '한빛식자재', invoiceNo: '2026-1127-01', date: ymd(DateTime.now()), summary: '완숙토마토 외 5품목', lines: const [
-            ExpectedLine('tomato', 20), ExpectedLine('onion', 15000), ExpectedLine('basil', 200),
-            ExpectedLine('lemon', 2000), ExpectedLine('olive', 2000), ExpectedLine('pasta', 3000),
-          ]),
-          ExpectedDelivery(supplierId: 'supB', supplier: '다온축산', invoiceNo: '2026-1127-21', date: ymd(DateTime.now()), summary: '돼지등심 외 4품목', lines: const [
-            ExpectedLine('pork', 3000), ExpectedLine('bacon', 1000), ExpectedLine('egg', 30),
-            ExpectedLine('butter', 900), ExpectedLine('cream', 2000),
-          ]),
-        ],
+        // 12/12 밤: 오늘 들어올 명세표(다온축산 입고 예정)는 뺌 — 입고는 시연 1부에서 다 보여 줬으므로
+        // 2부 홈에 '오늘 입고 1건'·'입고 예정 1'이 남지 않게. 다온축산은 2일 전에 받았고 한빛식자재는 3일 전에 받음
+        expected: const [],
       );
+
+  /// 시연용 정기 발주: 한빛식자재는 3일 뒤 · 6일 뒤(품목 전부), 다온축산은 2일 뒤 육류 · 5일 뒤 유제품 (오늘은 발주일 없음)
+  /// → 시연 2부 (12/12 밤: 입고 장면은 1부에서 보여 줘서 뺌): ① 토마토 샐러드 단체 주문으로 토마토·바질 부족,
+  ///   토마토는 한빛 발주일 전에 떨어짐 ② 한빛식자재 긴급 발주
+  List<Supplier> _demoSuppliers(List<Item> items) {
+    int wd(int plus) => (DateTime.now().weekday - 1 + plus) % 7 + 1;
+    List<String> ids(String sup, [String? category]) => [
+          for (final x in items)
+            if (x.supplierId == sup && (category == null || x.category == category)) x.id,
+        ];
+    final list = defaultSuppliers();
+    for (final x in list) {
+      x.orderPlans = switch (x.id) {
+        'supA' => [
+            OrderPlan(id: 'demoA', days: [wd(3), wd(6)]..sort(), itemIds: ids('supA')),
+          ],
+        'supB' => [
+            OrderPlan(id: 'demoB1', name: '육류', days: [wd(2)], minute: 10 * 60, itemIds: ids('supB', '축산물')),
+            OrderPlan(id: 'demoB2', name: '유제품', days: [wd(5)], itemIds: ids('supB', '유제품')),
+          ],
+        _ => <OrderPlan>[],
+      };
+    }
+    return list;
+  }
+
+  /// 예전 정기 발주(요일·시간만, '전체 품목')를 그 거래처에서 입고받은 품목을 모두 고른 보통 묶음으로 바꿈. 바꾼 게 있으면 true
+  @visibleForTesting
+  bool expandLegacyPlans() {
+    var changed = false;
+    for (final sup in suppliers) {
+      for (final p in sup.orderPlans) {
+        if (!p.allItems) continue;
+        p
+          ..allItems = false
+          ..itemIds = [
+            for (final x in items)
+              if (x.supplierId == sup.id) x.id,
+          ];
+        changed = true;
+      }
+    }
+    return changed;
+  }
 
   /// 로그인한 회원의 매장 데이터를 불러온다. 처음 로그인이면 예시 데이터를 만들어 저장한다.
   Future<void> loadStore(String uid) async {
@@ -242,6 +281,7 @@ class AppState extends ChangeNotifier {
       deliveryPackBasis = data.deliveryPackBasis;
       _repo = repo;
       storeUid = uid;
+      if (expandLegacyPlans()) _save((r) => r.upsertSuppliers(suppliers)); // 예전 '전체 품목' 정기 발주 → 입고받은 품목 고른 묶음
       unawaited(loadMarket()); // 공공 도매 시세 (실패해도 앱은 그대로 동작)
       // 재고 변동 이력·입고 기록·마감 기록 (실패해도 매장 데이터는 그대로 사용)
       try {
@@ -403,13 +443,7 @@ class AppState extends ChangeNotifier {
     final lowText = newlyLow.map((x) => x.name).join(', ');
     orderNotice.value = '주문이 완료되었습니다.\n#${o.no} · ${o.channel} · $title'
         '${newlyLow.isEmpty ? '' : '\n재고 부족: $lowText → 홈에서 발주하세요'}';
-    if (newlyLow.isNotEmpty) {
-      NotifyService.lowStock(
-        '재고 부족: $lowText',
-        [for (final x in newlyLow) '${x.name} ${fmt(x.qty)}${x.unit} 남음 (안전재고 ${fmt(x.safe)}${x.unit})'].join('\n') +
-            '\n홈 > 재고 부족 알림에서 발주할 수 있어요.',
-      );
-    }
+    _alertLowStock(newlyLow);
     notifyListeners();
   }
 
@@ -577,7 +611,7 @@ class AppState extends ChangeNotifier {
   }
 
   // ---------------- 발주 → 입고 예정 → 주문대로 입고 ----------------
-  /// 발주(문자·전화)를 입고 예정으로 저장. 같은 거래처의 입고 예정이 있으면 이번 발주로 바꿈
+  /// 발주(문자·전화)를 입고 예정으로 저장. 같은 거래처의 입고 예정 중 같은 품목이 든 것은 이번 발주로 바꿈
   void addOrder(Supplier? sup, List<(Item, double)> lines) {
     if (lines.isEmpty) return;
     final now = DateTime.now();
@@ -591,10 +625,14 @@ class AppState extends ChangeNotifier {
       summary: lines.length == 1 ? lines.first.$1.name : '${lines.first.$1.name} 외 ${lines.length - 1}품목',
       lines: [for (final (x, q) in lines) ExpectedLine(x.id, q.round())],
     );
+    // 같은 거래처 입고 예정 중 같은 품목이 든 것만 이번 발주로 바꿈 (12/12: 월 채소·금 육류처럼 품목이 다른 발주는 따로 쌓임)
     final key = normalizeStoreName(name);
+    final ids = {for (final l in e.lines) l.itemId};
     expectedDeliveries = [
       for (final x in expectedDeliveries)
-        if (!((sup != null && x.supplierId == sup.id) || normalizeStoreName(x.supplier) == key)) x,
+        if (!(((sup != null && x.supplierId == sup.id) || normalizeStoreName(x.supplier) == key) &&
+            (x.lines.isEmpty || x.lines.any((l) => ids.contains(l.itemId)))))
+          x,
       e,
     ];
     final list = expectedDeliveries;
@@ -707,7 +745,7 @@ class AppState extends ChangeNotifier {
     if (l.free) return null;
     if (l.baseCost != null && l.baseCost! > 0) return l.baseCost;
     final p = l.unitPrice;
-    final per = l.perPack;
+    final per = l.stockMode ? l.packStock : l.perPack; // 재고 단위로 바꾼 줄은 명세서 1단위 = 재고 몇을 따로 둠
     if (p == null || p <= 0 || per == null || per <= 0) return null;
     return p / per;
   }
@@ -923,6 +961,7 @@ class AppState extends ChangeNotifier {
     receipt.supplier = name;
     notifyListeners();
   }
+
   Future<void> _loadPhotos() async {
     if (kIsWeb) return;
     try {
@@ -1127,6 +1166,281 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
+  // ---------------- 정기 발주 요일 · 재고 부족 알림 ----------------
+  static const weekdayNames = ['월', '화', '수', '목', '금', '토', '일'];
+
+  /// 아직 안 들어온 입고 예정 수량 (품목 단위)
+  double incomingQty(String itemId) {
+    var sum = 0.0;
+    for (final e in expectedDeliveries) {
+      for (final l in e.lines) {
+        if (l.itemId == itemId) sum += l.qty;
+      }
+    }
+    return sum;
+  }
+
+  /// 정기 발주 묶음의 품목 (이 거래처에서 입고받은 품목 중 묶음에 든 것. 예전 데이터 표시가 남아 있으면 거래처 품목 모두)
+  List<Item> planItems(Supplier sup, OrderPlan plan) => [
+        for (final x in items)
+          if (x.supplierId == sup.id && (plan.allItems || plan.itemIds.contains(x.id))) x,
+      ];
+
+  /// 정기 발주 수량 칸 [−]/[+] 한 번에 움직이는 양: 품목 설명의 포장 단위 ("1kg 팩" → 1,000g, "특란 30구 판" → 30개).
+  /// 모르면 g·ml은 100, 개는 1 (12/12)
+  static double orderStep(Item x) {
+    final b = OcrItem(name: '', qty: null, spec: x.description, unit: '').baseUnit;
+    if (b.unit == x.unit && b.perPack > 1) return b.perPack;
+    return x.unit == 'g' || x.unit == 'ml' ? 100 : 1;
+  }
+
+  /// 정기 발주 수량 칸 처음 값: 평소 발주량 → 없으면 안전재고 2배까지 채우는 양 → 그것도 0이면 포장 1개
+  double planDefaultQty(Item x) {
+    final usual = usualOrderQty(x);
+    if (usual != null && usual > 0) return usual;
+    final need = restockQty(x);
+    return need > 0 ? need : orderStep(x);
+  }
+
+  /// 수량 짧게: 3000g → "3kg", 1500ml → "1.5L", 30개 → "30개"
+  static String orderQtyText(double q, String unit) => switch (unit) {
+        'g' when q >= 1000 => '${fmt(q / 1000)}kg',
+        'ml' when q >= 1000 => '${fmt(q / 1000)}L',
+        _ => '${fmt(q)}$unit',
+      };
+
+  /// 정기 발주 카드 품목 글자: "돼지등심 3kg · 베이컨 1kg · 달걀 30개 외" (수량을 안 정한 품목은 이름만)
+  static String planItemsText(OrderPlan plan, List<Item> list) =>
+      itemNamesText([for (final x in list) plan.qty[x.id] == null ? x.name : '${x.name} ${orderQtyText(plan.qty[x.id]!, x.unit)}']);
+
+  /// 정기 발주 목록: 그 거래처(또는 묶음) 품목 중 안전재고 아래인 것 (오고 있는 입고 예정분을 더해도 모자란 것만 → 이중 발주 방지)
+  List<Item> regularOrderItems(Supplier sup, [OrderPlan? plan]) => [
+        for (final x in plan == null ? items.where((x) => x.supplierId == sup.id) : planItems(sup, plan))
+          if (x.qty + incomingQty(x.id) < x.safe) x,
+      ];
+
+  /// 다음 정기 발주일 (오늘 포함). 요일을 안 정했으면 null.
+  /// [itemIds]를 넘기면 그 품목이 든 정기 발주 묶음의 요일만 봄 (베이컨 → 금요일 육류)
+  DateTime? nextOrderDate(Supplier sup, [DateTime? from, Iterable<String>? itemIds]) {
+    final ids = itemIds?.toSet();
+    final days = <int>{
+      for (final p in sup.orderPlans)
+        if (ids == null || p.allItems || p.itemIds.any(ids.contains)) ...p.days,
+    };
+    if (days.isEmpty) return null;
+    final d0 = from ?? DateTime.now();
+    for (var i = 0; i < 7; i++) {
+      final d = DateTime(d0.year, d0.month, d0.day + i);
+      if (days.contains(d.weekday)) return d;
+    }
+    return null;
+  }
+
+  /// 정기 발주 묶음 이름 (빈 칸이면 '정기 발주')
+  static String orderPlanName(OrderPlan p) => p.name.trim().isNotEmpty ? p.name.trim() : '정기 발주';
+
+  /// 요일 글자: [1, 4] → "월·목"
+  static String orderDaysText(List<int> days) =>
+      ({...days.where((d) => d >= 1 && d <= 7)}.toList()..sort()).map((d) => weekdayNames[d - 1]).join('·');
+
+  /// 거래처 관리 목록 한 줄: 이름 없는 묶음 하나면 "매주 월·목 오전 9:00", 아니면 "월 오전 9:00 채소 · 금 오전 10:00 육류"
+  static String orderPlansText(Supplier sup) {
+    final plans = [
+      for (final p in sup.orderPlans)
+        if (p.days.isNotEmpty) p,
+    ];
+    if (plans.isEmpty) return '';
+    if (plans.length == 1 && plans.single.name.trim().isEmpty) {
+      return orderScheduleText(plans.single.days, plans.single.minute);
+    }
+    return plans.map((p) => '${orderDaysText(p.days)} ${orderTimeText(p.minute)} ${orderPlanName(p)}').join(' · ');
+  }
+
+  /// 발주 시간 글자: 540 → "오전 9:00", 750 → "오후 12:30", 0 → "오전 12:00"
+  static String orderTimeText(int minute) {
+    final h = minute ~/ 60, m = minute % 60;
+    final h12 = h % 12 == 0 ? 12 : h % 12;
+    return '${h < 12 ? '오전' : '오후'} $h12:${m.toString().padLeft(2, '0')}';
+  }
+
+  /// 발주 일정 한 줄: "매주 월·목 오전 9:00" (요일을 안 정했으면 빈 글자)
+  static String orderScheduleText(List<int> days, int minute) {
+    const names = ['월', '화', '수', '목', '금', '토', '일'];
+    final ds = ({...days.where((d) => d >= 1 && d <= 7)}.toList()..sort());
+    if (ds.isEmpty) return '';
+    return '매주 ${ds.map((d) => names[d - 1]).join('·')} ${orderTimeText(minute)}';
+  }
+
+  /// 품목 이름 3개까지, 더 있으면 뒤에 '외' ("빵가루 · 양파 · 스파게티면 외")
+  static String itemNamesText(List<String> names) => names.length <= 3 ? names.join(' · ') : '${names.take(3).join(' · ')} 외';
+
+  /// 정기 발주일 알림 예약용 (요일을 정한 묶음만, 거래처 × 묶음마다 하나). MainShell이 재고가 바뀔 때마다 NotifyService에 넘김.
+  /// 이름 없는 묶음은 "금일 다온축산 발주일", 이름이 있으면 "금일 다온축산 육류 발주일"
+  List<OrderDayPlan> get orderDayPlans {
+    final out = <OrderDayPlan>[];
+    for (final sup in suppliers) {
+      for (final p in sup.orderPlans) {
+        if (p.days.isEmpty) continue;
+        final list = regularOrderItems(sup, p);
+        out.add(
+          OrderDayPlan(
+            supplierId: sup.id,
+            planId: p.id,
+            planName: p.name.trim(),
+            supplierName: sup.name,
+            days: [...p.days],
+            minute: p.minute,
+            itemIds: [for (final x in list) x.id],
+            itemText: itemNamesText([for (final x in list) x.name]),
+          ),
+        );
+      }
+    }
+    return out;
+  }
+
+  /// 소진 예상 짧은 글자: "오늘" · "내일" · "모레" · "3일 뒤" (사용 기록이 없으면 null)
+  String? depletionDayText(String itemId) {
+    final d = daysLeft(itemId);
+    if (d == null) return null;
+    final n = d.floor();
+    return switch (n) {
+      0 => '오늘',
+      1 => '내일',
+      2 => '모레',
+      _ => '$n일 뒤',
+    };
+  }
+
+  /// 다음 정기 발주일보다 먼저 떨어질 것으로 보이는 품목과 그 품목의 다음 발주일 (소진이 빠른 순).
+  /// 이미 발주해서 입고 예정이 있는 품목, 발주 요일이 없는 품목, 사용 기록이 없는 품목은 뺌
+  List<(Item, DateTime)> runOutBeforeOrder(Supplier sup, Iterable<Item> list, [DateTime? now]) {
+    final today = now ?? DateTime.now();
+    final d0 = DateTime(today.year, today.month, today.day);
+    final out = <(Item, DateTime)>[];
+    for (final x in list) {
+      if (incomingQty(x.id) > 0) continue;
+      final next = nextOrderDate(sup, today, [x.id]);
+      final left = daysLeft(x.id);
+      if (next == null || left == null) continue;
+      final daysTo = DateTime(next.year, next.month, next.day).difference(d0).inDays;
+      if (left < daysTo) out.add((x, next));
+    }
+    out.sort((a, b) => daysLeft(a.$1.id)!.compareTo(daysLeft(b.$1.id)!));
+    return out;
+  }
+
+  /// 홈 '발주일 전에 떨어져요' 카드: 안전재고 아래이면서 다음 발주일 전에 떨어질 품목, 거래처별
+  List<(Supplier, List<(Item, DateTime)>)> get runOutWarnings {
+    final out = <(Supplier, List<(Item, DateTime)>)>[];
+    for (final sup in suppliers) {
+      final list = runOutBeforeOrder(sup, lowItems.where((x) => x.supplierId == sup.id));
+      if (list.isNotEmpty) out.add((sup, list));
+    }
+    return out;
+  }
+
+  /// 발주하기 [긴급 발주] 탭 품목 (12/12): 그 거래처 품목 중 안전재고 아래(입고 예정분을 더해도)인 것을 이유와 함께.
+  /// kind: 'runout' = 다음 정기 발주일 전에 떨어짐 · 'outside' = 어느 정기 발주에도 없음 → 이 둘은 처음부터 체크
+  ///       'wait' = 정기 발주 날 시켜도 됨 (next = 그 발주일) → 체크 안 함
+  /// 순서: 떨어지는 날이 빠른 것 → 정기 발주에 없는 것 → 기다려도 되는 것
+  List<({Item item, String kind, DateTime? next})> urgentOrderItems(Supplier sup, [DateTime? now]) {
+    final today = now ?? DateTime.now();
+    final low = [
+      for (final x in items)
+        if (x.supplierId == sup.id && x.qty + incomingQty(x.id) < x.safe) x,
+    ];
+    final runout = runOutBeforeOrder(sup, low, today);
+    final early = {for (final (x, _) in runout) x.id};
+    final inPlan = {
+      for (final p in sup.orderPlans)
+        if (p.days.isNotEmpty) ...(p.allItems ? low.map((x) => x.id) : p.itemIds),
+    };
+    return [
+      for (final (x, d) in runout) (item: x, kind: 'runout', next: d),
+      for (final x in low)
+        if (!early.contains(x.id) && !inPlan.contains(x.id)) (item: x, kind: 'outside', next: null),
+      for (final x in low)
+        if (!early.contains(x.id) && inPlan.contains(x.id)) (item: x, kind: 'wait', next: nextOrderDate(sup, today, [x.id])),
+    ];
+  }
+
+  /// 발주하기 [정기 발주] 탭 고르기 칩: 요일을 정한 묶음 전부, 다음 발주일이 빠른 순 (같으면 시간 순)
+  List<(Supplier, OrderPlan, DateTime)> upcomingPlans([DateTime? now]) {
+    final today = now ?? DateTime.now();
+    final d0 = DateTime(today.year, today.month, today.day);
+    final out = <(Supplier, OrderPlan, DateTime)>[];
+    for (final sup in suppliers) {
+      for (final p in sup.orderPlans) {
+        for (var i = 0; i < 7 && p.days.isNotEmpty; i++) {
+          final d = DateTime(d0.year, d0.month, d0.day + i);
+          if (p.days.contains(d.weekday)) {
+            out.add((sup, p, d));
+            break;
+          }
+        }
+      }
+    }
+    out.sort((a, b) {
+      final c = a.$3.compareTo(b.$3);
+      return c != 0 ? c : a.$2.minute.compareTo(b.$2.minute);
+    });
+    return out;
+  }
+
+  /// 오늘 들어올 입고 예정 (홈 '오늘 입고' 안내)
+  List<ExpectedDelivery> get todayDeliveries {
+    final today = ymd(DateTime.now());
+    return [
+      for (final e in expectedDeliveries)
+        if (e.date == today) e,
+    ];
+  }
+
+  /// 재고 부족 알림 문구: 제목 "재고 부족: 생크림 · 우유 · 베이컨", 내용 "다온축산 다음 발주일: 금요일".
+  /// 발주일 전에 떨어질 품목이 있으면 내용을 두 줄로: "완숙토마토 오늘 소진 예상\n한빛식자재 다음 발주일 목요일보다 빨라요"
+  /// later = 두 번째 버튼 글자 ("금요일에"). 발주 요일이 없거나 거래처가 없으면 null → [발주하기] 버튼 하나
+  ({String title, String body, String? later}) lowStockAlertText(Supplier? sup, List<Item> low, [DateTime? now]) {
+    final title = '재고 부족: ${itemNamesText([for (final x in low) x.name])}';
+    if (sup == null) return (title: title, body: '거래처 미지정', later: null);
+    final today = now ?? DateTime.now();
+    final next = nextOrderDate(sup, today, [for (final x in low) x.id]);
+    if (next == null) return (title: title, body: sup.name, later: null);
+    if (next.year == today.year && next.month == today.month && next.day == today.day) {
+      return (title: title, body: '${sup.name} 발주일: 오늘', later: '정기 발주 때');
+    }
+    final day = '${weekdayNames[next.weekday - 1]}요일';
+    final early = runOutBeforeOrder(sup, low, today);
+    if (early.isNotEmpty) {
+      final (x, d) = early.first;
+      final more = early.length > 1 ? ' 외 ${early.length - 1}' : '';
+      return (
+        title: title,
+        body: '${x.name}$more ${depletionDayText(x.id)} 소진 예상\n${sup.name} 다음 발주일 ${weekdayNames[d.weekday - 1]}요일보다 빨라요',
+        later: '$day에',
+      );
+    }
+    return (title: title, body: '${sup.name} 다음 발주일: $day', later: '$day에');
+  }
+
+  /// 판매로 안전재고 아래로 '새로' 떨어진 품목을 거래처별로 묶어 상단 알림 (거래처 1곳당 1번)
+  void _alertLowStock(List<Item> low) {
+    final groups = <String, List<Item>>{};
+    for (final x in low) {
+      (groups[supplierOfItem(x.id)?.id ?? ''] ??= []).add(x);
+    }
+    for (final list in groups.values) {
+      final sup = supplierOfItem(list.first.id);
+      final a = lowStockAlertText(sup, list);
+      NotifyService.lowStock(
+        title: a.title,
+        body: a.body,
+        laterLabel: a.later,
+        payload: NotifyService.payload(sup?.id ?? '', [for (final x in list) x.id], urgent: a.later != null),
+      );
+    }
+  }
+
   /// 재입고 추천 수량: 안전재고의 2배까지 채우는 양 (품목 단위)
   double restockQty(Item x) {
     final need = x.safe * 2 - x.qty;
@@ -1134,9 +1448,11 @@ class AppState extends ChangeNotifier {
   }
 
   /// 문자 초안
-  String restockMessage(Supplier? sup, List<(Item, double)> lines) {
+  String restockMessage(Supplier? sup, List<(Item, double)> lines, {bool urgent = false}) {
     final store = member?.storeName ?? '';
-    final b = StringBuffer('안녕하세요${sup == null ? '' : ' ${sup.name}'}, ${store.isEmpty ? '' : '$store입니다. '}재입고 요청드립니다.\n');
+    final b = StringBuffer(
+      '${urgent ? '[긴급] ' : ''}안녕하세요${sup == null ? '' : ' ${sup.name}'}, ${store.isEmpty ? '' : '$store입니다. '}재입고 요청드립니다.\n',
+    );
     for (final (x, q) in lines) {
       b.writeln('- ${x.name} ${fmt(q)}${x.unit}');
     }
@@ -1194,6 +1510,7 @@ class AppState extends ChangeNotifier {
         l.itemId = items.where((x) => invoiceNameMatches(l.name, x.name)).firstOrNull?.id;
       }
       l.perPack = _perPackOf(l);
+      if (oneShotIntake) _toStockMode(l);
     }
     notifyListeners();
   }
@@ -1205,11 +1522,30 @@ class AppState extends ChangeNotifier {
   void setLineUnit(int i, String unit) {
     if (i < 0 || i >= receipt.lines.length) return;
     final l = receipt.lines[i];
+    // 받은 양을 재고 단위로 들고 있는 줄은 보여 줄 단위만 (12/12)
+    if (l.stockMode) return setLineShowUnit(i, unit);
     l.unitLabel = unit;
     final b = baseUnitOf(unit, l.spec.isNotEmpty ? l.spec : specFromName(l.name));
     l.baseUnit = b.unit;
     l.basePerPack = b.perPack;
     l.perPack = _perPackOf(l);
+    // 이번 명세서로 새로 등록한 품목(아직 재고 0, 이 줄에만 씀)이면 재고 단위도 맞춤: 같은 이름으로 다시 등록 (12/12: 받은 수량 줄에서 단위 바꾸기)
+    final item = l.itemId == null ? null : itemById(l.itemId!);
+    if (item != null &&
+        intakeAddedItemIds.contains(item.id) &&
+        item.qty == 0 &&
+        units.contains(b.unit) &&
+        item.unit != b.unit &&
+        !receipt.lines.any((o) => !identical(o, l) && o.itemId == item.id) &&
+        deleteItems([item.id]) == 1) {
+      intakeAddedItemIds = [
+        for (final id in intakeAddedItemIds)
+          if (id != item.id) id,
+      ];
+      l.itemId = null;
+      _registerLine(i, false, item.name, true);
+    }
+    if (oneShotIntake) _toStockMode(l); // 이제 재고 단위로 바꿀 수 있으면 받은 양 칸도 재고 단위로
     notifyListeners();
   }
 
@@ -1294,7 +1630,7 @@ class AppState extends ChangeNotifier {
         storage: info.storage,
         lastReceived: '',
         unitWeightG: null,
-        description: l.specText.isEmpty ? '낱개' : l.specText,
+        description: l.stockMode ? (l.spec.isEmpty ? '낱개' : l.spec) : (l.specText.isEmpty ? '낱개' : l.specText),
         category: info.category,
         needsReview: true, // 자동으로 채운 값 → 품목 관리에서 '정보 입력 필요'로 표시
         supplierId: invoiceSupplier?.id ?? '',
@@ -1347,28 +1683,245 @@ class AppState extends ChangeNotifier {
     autoAddInvoiceSupplier();
     for (final (i, l) in receipt.lines.indexed) {
       if (l.excluded || (l.itemId != null && itemById(l.itemId!) != null)) continue;
-      if (!invoiceNameReadable(lineItemName(l))) continue; // 이름을 못 읽은 줄은 사장님이 이름을 넣음
+      if (!invoiceNameReadable(lineItemName(l))) {
+        // 이름을 못 읽은 줄 (12/12): 같이 읽은 수량·단위도 믿기 어려워서 비워 둠 → 받은 수량 목록에서 품목명·수량·단위를 사장님이 넣음.
+        // 받은 양은 규격의 종류(무게·부피·개수)로 들고, 보여 줄 단위는 비워 둠 ('단위')
+        final base = unitFamily(baseUnitOf('', l.spec).unit);
+        l
+          ..qtyUnread = true
+          ..expected = 0
+          ..actual = 0
+          ..unitLabel = base
+          ..baseUnit = base
+          ..basePerPack = 1
+          ..showUnit = ''
+          ..stockMode = true;
+        l.perPack = _perPackOf(l);
+        continue;
+      }
       registerLineAsItem(i, notify: false, track: true);
     }
     for (final l in receipt.lines) {
       if (!l.qtyUnread && l.actual == 0) l.actual = l.expected;
+      _toStockMode(l);
     }
     notifyListeners();
+  }
+
+  /// 명세서로 한 번에 입고 (12/12): 품목과 연결되고 재고 단위로 바꿀 수 있는 줄은 받은 양을 재고 단위 종류(개·g·ml)로.
+  /// 예: 1kg × 3팩 → 3,000g (보여 줄 때 3kg), 30구 × 2판 → 60개. 바꿀 수 없는 줄(개당 무게 모름)은 그대로 두고 '확인할 것'에서 맞춤
+  void _toStockMode(ReceiptLine l) {
+    if (l.stockMode) return;
+    final item = l.itemId == null ? null : itemById(l.itemId!);
+    final per = l.perPack;
+    if (item == null || per == null) return;
+    final base = unitFamily(item.unit);
+    final toBase = per * unitFactor(item.unit); // 명세서 1단위 = 개·g·ml 몇
+    l
+      ..packStock = per
+      ..expected = (l.expected * toBase).round()
+      ..actual = (l.actual * toBase).round()
+      ..unitLabel = base
+      ..baseUnit = base
+      ..basePerPack = 1
+      ..stockMode = true;
+    l.perPack = _perPackOf(l);
+    // 수량을 못 읽은 줄(0)은 명세서 1단위 크기로 단위를 고름 (10kg 박스 → kg)
+    l.showUnit = niceAmount((l.expected > 0 ? l.expected : toBase).toDouble(), base).$2;
+  }
+
+  /// 재고 단위로 들고 있는 줄을 연결한 품목의 단위 종류에 맞춤 (못 읽은 줄에 이름을 넣어 있던 품목과 연결됐을 때).
+  /// 개당 무게로 바꿀 수 있으면 바꾸고, 못 바꾸면 보이던 숫자를 그 품목 단위로
+  void _fitStockLine(ReceiptLine l) {
+    if (!l.stockMode) return _toStockMode(l);
+    final item = l.itemId == null ? null : itemById(l.itemId!);
+    if (item == null) return;
+    final base = unitFamily(item.unit);
+    if (l.baseUnit != base) {
+      final per = toStockUnit(item, 1, l.baseUnit);
+      final k = per == null ? null : per * unitFactor(item.unit);
+      final shown = unitFactor(l.shownUnit);
+      int conv(int n) => k == null ? (n / shown).round() : (n * k).round();
+      l
+        ..expected = conv(l.expected)
+        ..actual = conv(l.actual)
+        ..unitLabel = base
+        ..baseUnit = base
+        ..showUnit = k == null ? base : '';
+    }
+    l.perPack = _perPackOf(l);
+    if (l.showUnit.isEmpty || unitFamily(l.showUnit) != base) {
+      l.showUnit = niceAmount((l.expected > l.actual ? l.expected : l.actual).toDouble(), base).$2;
+    }
+  }
+
+  /// 이번에 새로 등록한 품목이고 이 줄에만 씀(재고 0) → 단위 종류를 바꿔도 됨 (같은 이름으로 다시 등록)
+  bool _reunitable(ReceiptLine l, Item item) =>
+      intakeAddedItemIds.contains(item.id) && item.qty == 0 && !receipt.lines.any((o) => !identical(o, l) && o.itemId == item.id);
+
+  /// 받은 양 줄에서 고를 수 있는 단위: 품목이 아직 없거나(못 읽은 줄) 이번에 새로 등록한 품목이면 모두(개·g·kg·ml·L), 그 밖은 같은 종류만
+  List<String> lineAmountUnits(ReceiptLine l) {
+    final item = l.itemId == null ? null : itemById(l.itemId!);
+    if (!l.stockMode) return [l.unitText];
+    if (item == null || _reunitable(l, item)) return amountUnits;
+    return [
+      for (final u in amountUnits)
+        if (unitFamily(u) == unitFamily(item.unit)) u,
+    ];
+  }
+
+  /// 받은 양 단위 바꾸기 (12/12): 같은 종류면 보여 주는 단위만 (3,000g ↔ 3kg).
+  /// 다른 종류면(새 품목·못 읽은 줄만) 받은 양을 다시 맞춤: 명세서 규격과 같은 종류면 명세서 양, '개'면 명세서 수량, 아니면 보이던 숫자 그대로.
+  /// 새로 등록한 품목은 같은 이름으로 다시 등록해서 재고 단위도 맞춤
+  void setLineShowUnit(int i, String unit) {
+    if (i < 0 || i >= receipt.lines.length || !amountUnits.contains(unit)) return;
+    final l = receipt.lines[i];
+    if (!l.stockMode) return;
+    final fam = unitFamily(unit);
+    if (fam == l.baseUnit) {
+      l.showUnit = unit;
+      notifyListeners();
+      return;
+    }
+    final item = l.itemId == null ? null : itemById(l.itemId!);
+    if (item != null && !_reunitable(l, item)) return;
+    final q = l.manual || l.qtyUnread ? null : l.ocrQty; // 못 읽은 줄은 비워 둔 그대로 (명세서 양으로 채우지 않음)
+    final b = baseUnitOf(l.ocrUnit, l.spec);
+    final exp = q == null ? null : (unitFamily(b.unit) == fam ? (q * b.perPack).round() : (fam == '개' ? q : null));
+    if (exp != null) {
+      // 받은 양은 명세서와 같은 비율로 (덜 왔으면 덜 온 만큼)
+      l.actual = l.expected > 0 ? (l.actual / l.expected * exp).round() : exp;
+      l.expected = exp;
+      l.packStock = q! > 0 ? exp / q : null;
+    } else {
+      l.actual = (l.actual / unitFactor(l.shownUnit) * unitFactor(unit)).round();
+      l.expected = l.actual;
+      l.packStock = null;
+    }
+    l
+      ..unitLabel = fam
+      ..baseUnit = fam
+      ..basePerPack = 1
+      ..showUnit = unit;
+    if (item != null && deleteItems([item.id]) == 1) {
+      intakeAddedItemIds = [
+        for (final id in intakeAddedItemIds)
+          if (id != item.id) id,
+      ];
+      l.itemId = null;
+      _registerLine(i, false, item.name, true);
+    }
+    l.perPack = _perPackOf(l);
+    notifyListeners();
+  }
+
+  /// 받은 양 바꾸기 (12/12, [−][+]·직접 넣기): [v]는 보이는 단위(kg·g·개…)의 양.
+  /// 명세서 수량을 못 읽은 줄·직접 추가한 줄은 명세서 양도 같이 (덜 옴·더 옴 없음)
+  void setLineAmount(int i, double v) {
+    if (i < 0 || i >= receipt.lines.length || v.isNaN || v < 0) return;
+    final l = receipt.lines[i];
+    final n = l.stockMode ? (v * unitFactor(l.shownUnit)).round() : v.round();
+    if (n > (l.stockMode ? stockLineMax : 100000)) return;
+    l.actual = n;
+    if (l.qtyUnread || l.manual) l.expected = n;
+    notifyListeners();
+  }
+
+  /// 재고 단위 줄의 받은 양 한도 (g·ml이라 수가 큼: 100t)
+  static const stockLineMax = 100000000;
+
+  /// [품목 추가] (12/12): 명세서에 없던 품목을 받은 양과 함께 목록 맨 아래에 넣음. 성공하면 null.
+  /// 같은 이름 품목이 있으면 그 품목에 더함(단위 종류가 다르면 개당 무게로 바꾸고, 못 바꾸면 안내). 없으면 새로 등록 ([입고 취소]하면 지움)
+  String? addIntakeManualLine(String name, double qty, String unit) {
+    name = name.trim();
+    if (!invoiceNameReadable(name)) return '품목명을 넣어 주세요.';
+    if (qty.isNaN || qty <= 0 || !amountUnits.contains(unit)) return '받은 양을 0보다 크게 넣어 주세요.';
+    final same = _sameNameItem(name);
+    if (same != null && receipt.lines.any((l) => !l.excluded && l.itemId == same.id)) {
+      return '‘${same.name}’은(는) 이미 목록에 있어요. 그 줄에서 수량을 고쳐 주세요.';
+    }
+    var base = unitFamily(unit);
+    var amount = qty * unitFactor(unit);
+    var show = unit;
+    if (same != null && unitFamily(same.unit) != base) {
+      final conv = toStockUnit(same, qty, unit);
+      if (conv == null) return '‘${same.name}’은(는) ${same.unit} 단위 품목이에요. 단위를 맞춰 주세요.';
+      base = unitFamily(same.unit);
+      amount = conv * unitFactor(same.unit);
+      show = same.unit;
+    }
+    final n = amount.round();
+    if (n <= 0 || n > stockLineMax) return '받은 양을 확인해 주세요.';
+    final l = ReceiptLine(name: name, unitLabel: base, baseUnit: base, expected: n, actual: n)
+      ..stockMode = true
+      ..manual = true
+      ..showUnit = show;
+    receipt.lines.add(l);
+    final err = _registerLine(receipt.lines.length - 1, false, name, true);
+    if (err != null) {
+      receipt.lines.removeLast();
+      return err;
+    }
+    l.perPack = _perPackOf(l);
+    notifyListeners();
+    return null;
+  }
+
+  /// 받은 양 글자: 재고 단위 줄은 "3kg"·"1,500g"·"60개", 그 밖은 "2박스"
+  static String lineQtyText(ReceiptLine l, num n) {
+    if (!l.stockMode) return '$n${l.unitText}';
+    final (v, u) = niceAmount(n.toDouble(), l.baseUnit);
+    return '${fmt(v)}$u';
   }
 
   /// 이름을 못 읽은 줄: 사장님이 넣은 이름으로 품목 등록 (입고 취소하면 지움)
   String? registerLineWithName(int i, String name) {
     if (!invoiceNameReadable(name.trim())) return '품목 이름을 넣어 주세요.';
     final err = registerLineAsItem(i, notify: false, name: name, track: true);
+    if (err == null) _fitStockLine(receipt.lines[i]);
     notifyListeners();
     return err;
   }
 
-  /// [입고 확정] 전에 막을 것: 명세서 수량을 못 읽은 줄에 받은 수량을 안 넣음
+  /// 명세서로 한 번에 입고에서 품명 고치기 (12/12): 이 줄이 들어갈 품목을 [name]으로 바꿈.
+  /// 가게에 같은 이름 품목이 있으면 그 품목에 연결, 없으면 새 품목으로 등록 (입고 취소하면 지움).
+  /// 이번에 새로 만든 품목(재고 0, 이 줄에만 씀)은 지우고 다시 등록. 있던 품목은 그대로 둠 (이 줄만 바뀜)
+  String? renameIntakeLine(int i, String name) {
+    if (i < 0 || i >= receipt.lines.length) return null;
+    name = name.trim();
+    if (!invoiceNameReadable(name)) return '품목 이름을 넣어 주세요.';
+    final l = receipt.lines[i];
+    String key(String v) => v.replaceAll(RegExp(r'\s+'), '');
+    final old = l.itemId == null ? null : itemById(l.itemId!);
+    if (old != null && key(old.name) == key(name)) return null; // 그대로
+    final same = _sameNameItem(name);
+    if (same != null && receipt.lines.any((o) => !identical(o, l) && !o.excluded && o.itemId == same.id)) {
+      return '‘${same.name}’은(는) 이미 목록에 있어요. 그 줄에서 수량을 고쳐 주세요.';
+    }
+    if (old != null && _reunitable(l, old) && deleteItems([old.id]) == 1) {
+      intakeAddedItemIds = [
+        for (final id in intakeAddedItemIds)
+          if (id != old.id) id,
+      ];
+    }
+    l.itemId = null;
+    final err = registerLineAsItem(i, notify: false, name: name, track: true);
+    if (err == null) _fitStockLine(l);
+    notifyListeners();
+    return err;
+  }
+
+  /// [입고 확정] 전에 막을 것: 품목명을 안 넣은 줄 · 명세서 수량을 못 읽은 줄에 받은 수량을 안 넣음
   String? get oneShotBlock {
-    final zero = [for (final l in receipt.activeLines) if (l.qtyUnread && l.actual <= 0) l.name];
+    final active = receipt.activeLines;
+    final unnamed = active.where((l) => l.itemId == null || itemById(l.itemId!) == null).length;
+    if (unnamed > 0) return '품목명을 못 읽은 줄이 $unnamed개 있어요. 품목명을 넣거나 ✕를 눌러 빼 주세요.';
+    final zero = [
+      for (final l in active)
+        if (l.qtyUnread && l.actual <= 0) itemById(l.itemId!)?.name ?? l.name,
+    ];
     if (zero.isEmpty) return null;
-    return '수량을 못 읽은 품목이 있어요: ${zero.join(', ')}. 받은 수량을 넣거나 [제외]를 눌러 주세요.';
+    return '수량을 못 읽은 품목이 있어요: ${zero.join(', ')}. 받은 양을 넣거나 ✕를 눌러 빼 주세요.';
   }
 
   /// 받은 수량 바꾸기 ([−][+]). 명세서 수량을 못 읽은 줄은 명세서 수량도 같이
@@ -1405,8 +1958,7 @@ class AppState extends ChangeNotifier {
   static final _tailSpec = RegExp(r'\s*([\d,.]+\s*(?:kg|g|ml|l|L|구|개입))\s*$', caseSensitive: false);
 
   /// 명세표 품목 줄 → 등록할 품목 이름 ("달걀(특란) 30구" → "달걀", "바질 100g" → "바질")
-  static String invoiceItemName(OcrItem o) =>
-      o.name.replaceAll(RegExp(r'\(.*?\)'), '').replaceFirst(_tailSpec, '').trim();
+  static String invoiceItemName(OcrItem o) => fixOcrZero(o.name).replaceAll(RegExp(r'\(.*?\)'), '').replaceFirst(_tailSpec, '').trim();
 
   /// 명세표 품목 줄의 규격 (규격 칸이 없으면 품목명 끝에서 꺼냄)
   static String invoiceItemSpec(OcrItem o) => o.spec.isNotEmpty ? o.spec : specFromName(o.name);
@@ -1448,9 +2000,7 @@ class AppState extends ChangeNotifier {
     final spec = invoiceItemSpec(o);
     final base = baseUnitOf(o.unit, spec);
     final unit = units.contains(base.unit) ? base.unit : '개';
-    // 안전재고: 명세표 수량(기본단위)의 30% (나중에 품목 설정에서 고칠 수 있음)
-    final amount = ((o.qty ?? 0) > 0 ? o.qty! : 1) * base.perPack;
-    final safe = unit == '개' ? (amount * 0.3).ceilToDouble() : ((amount * 0.3) / 10).ceil() * 10.0;
+    final safe = _invoiceAutoSafe(o, unit);
     final info = guessItemInfo(name);
     final item = Item(
       id: 'item${DateTime.now().microsecondsSinceEpoch + seq}',
@@ -1469,6 +2019,15 @@ class AppState extends ChangeNotifier {
     );
     items.add(item); // 다음 줄이 같은 이름이면 건너뜀
     return item;
+  }
+
+  /// 안전재고 자동값: 받은 양(기본단위)의 30% (개는 올림, g·ml은 10 단위로 올림). 나중에 품목 설정에서 고칠 수 있음
+  static double autoSafe(double amount, String unit) => unit == '개' ? (amount * 0.3).ceilToDouble() : ((amount * 0.3) / 10).ceil() * 10.0;
+
+  /// 명세표 한 줄로 새 품목을 만들 때의 안전재고 (수량을 못 읽으면 1단위로 계산)
+  static double _invoiceAutoSafe(OcrItem o, String unit) {
+    final base = baseUnitOf(o.unit, invoiceItemSpec(o));
+    return autoSafe(((o.qty ?? 0) > 0 ? o.qty! : 1) * base.perPack, unit);
   }
 
   /// 초기 등록 [촬영으로 등록]: 명세서 한 장으로 거래처와 재고 품목을 확인 없이 바로 등록.
@@ -1494,6 +2053,7 @@ class AppState extends ChangeNotifier {
     final skipped = <Item>[];
     final unreadable = <OcrItem>[];
     final similar = <(OcrItem, Item)>[];
+    final rows = <String, OcrItem>{};
     for (final o in r.items) {
       final n = invoiceItemName(o);
       if (!invoiceNameReadable(n)) {
@@ -1502,7 +2062,10 @@ class AppState extends ChangeNotifier {
       }
       final same = _sameNameItem(n);
       if (same != null) {
-        if (!added.contains(same) && !skipped.contains(same)) skipped.add(same);
+        if (!added.contains(same) && !skipped.contains(same)) {
+          skipped.add(same);
+          rows[same.id] = o;
+        }
         continue;
       }
       final like = registeredItemFor(o);
@@ -1510,7 +2073,9 @@ class AppState extends ChangeNotifier {
         similar.add((o, like));
         continue;
       }
-      added.add(_addInvoiceItem(o, n, supplierId, added.length));
+      final item = _addInvoiceItem(o, n, supplierId, added.length);
+      added.add(item);
+      rows[item.id] = o;
     }
     if (added.isNotEmpty) {
       _save((r) => r.upsertItems(added));
@@ -1524,6 +2089,7 @@ class AppState extends ChangeNotifier {
       skipped: skipped,
       unreadable: unreadable,
       similar: similar,
+      rows: rows,
     );
   }
 
@@ -1531,6 +2097,212 @@ class AppState extends ChangeNotifier {
   void cancelInvoiceAutoRegister(Iterable<String> itemIds, {String? addedSupplierId}) {
     deleteItems(itemIds);
     if (addedSupplierId != null && suppliers.any((x) => x.id == addedSupplierId)) deleteSupplier(addedSupplierId);
+  }
+
+  // ---------------- 초기 등록: [확인 완료]로 명세서 수량을 바로 재고에 (12/12) ----------------
+  /// 받은 양을 고를 때 쓰는 단위 (화면에서 고름). 재고에는 개·g·ml(또는 품목이 kg이면 kg)로 들어감
+  static const amountUnits = ['개', 'g', 'kg', 'ml', 'L'];
+
+  /// 단위 종류: 개 / 무게(g) / 부피(ml)
+  static String unitFamily(String u) => switch (u) {
+        'g' || 'kg' => 'g',
+        'ml' || 'L' || 'l' => 'ml',
+        _ => '개',
+      };
+
+  /// 같은 종류 안에서 기본단위 몇 (kg·L = 1000)
+  static double unitFactor(String u) => switch (u) {
+        'kg' || 'L' || 'l' => 1000,
+        _ => 1,
+      };
+
+  /// 보기 좋은 단위로: 3,000g → 3kg, 1,500ml → 1.5L, 900g → 900g
+  static (double, String) niceAmount(double total, String unit) {
+    final big = switch (unit) {
+      'g' => 'kg',
+      'ml' => 'L',
+      _ => '',
+    };
+    if (big.isNotEmpty && total >= 1000 && (total / 100).roundToDouble() == total / 100) return (total / 1000, big);
+    return (total, unit);
+  }
+
+  /// 이 품목에 고를 수 있는 단위: 새로 등록한 품목은 모두, 있던 품목은 같은 종류만 (재고가 이미 그 단위라서)
+  static List<String> amountUnitsFor(Item item, {required bool isNew}) => isNew
+      ? amountUnits
+      : [
+          for (final u in amountUnits)
+            if (unitFamily(u) == unitFamily(item.unit)) u,
+        ];
+
+  /// 명세서 줄 → 재고에 넣을 받은 양의 기본값 (화면 단위). 예: 1kg × 3 → (3, kg), 450g × 2 → (900, g), 낱개 × 4 → (4, 개).
+  /// 수량을 못 읽으면 0. 있던 품목은 그 품목의 단위 종류로 바꿈 (바꿀 수 없으면 명세서 수량을 그 품목 단위로)
+  (double, String) invoiceDefaultAmount(OcrItem o, Item item) {
+    final b = baseUnitOf(o.unit, invoiceItemSpec(o));
+    final total = (o.qty ?? 0) * b.perPack;
+    if (unitFamily(b.unit) == unitFamily(item.unit)) return niceAmount(total, b.unit);
+    final conv = toStockUnit(item, total, b.unit);
+    if (conv != null) return niceAmount(conv * unitFactor(item.unit), unitFamily(item.unit));
+    return ((o.qty ?? 0).toDouble(), item.unit);
+  }
+
+  /// 명세서 품목·수량 요약 (입고 탭의 중복 확인과 같은 모양: "바질|2|팩;완숙토마토|4|박스")
+  static String invoiceFingerprint(InvoiceOcrResult r) {
+    final rows = [
+      for (final o in r.items)
+        '${o.name.replaceAll(RegExp(r'\s+'), '')}|${o.qty ?? 0}|${o.unit.isNotEmpty ? o.unit : baseUnitOf(o.unit, invoiceItemSpec(o)).unit}',
+    ]..sort();
+    return rows.join(';');
+  }
+
+  /// 사진으로 읽은 명세서가 이미 입고한 명세서인지 (12/12): 같은 거래처 + (번호가 같거나, 날짜와 품목·수량이 같음).
+  /// 거래처는 명세서에서 읽은 이름이나 등록된 거래처(사업자번호·이름으로 찾음, [supplierId])로 맞춤.
+  /// 사진으로 등록할 때 읽자마자 먼저 보고, 같으면 아무것도 등록하지 않음
+  IntakeRecord? invoiceDuplicate(InvoiceOcrResult r, {String? supplierId}) {
+    final read = cleanSupplierName(r.supplier ?? '');
+    final names = <String>{
+      normalizeStoreName(read),
+      for (final x in suppliers)
+        if (x.id == supplierId) normalizeStoreName(x.name),
+      if (matchSupplier(r.supplierBiz ?? '', read) case final sup?) normalizeStoreName(sup.name),
+    }..remove('');
+    if (names.isEmpty) return null;
+    final no = r.number?.trim() ?? '';
+    final fp = invoiceFingerprint(r);
+    for (final x in intakes) {
+      if (!names.contains(normalizeStoreName(x.supplier))) continue;
+      if (no.isNotEmpty && x.invoiceNo.trim() == no) return x;
+      if (r.date != null && x.date == r.date && sameFingerprint(x.fingerprint, fp)) return x;
+    }
+    return null;
+  }
+
+  /// 같은 명세서인지 볼 때 품목 이름의 작은 읽기 차이는 무시 (12/12):
+  /// 괄호 속 글자·띄어쓰기·쉼표를 빼고 규격의 영어 O는 0으로 ("생크림(동물성) 1,00Oml" = "생크림 1,000ml")
+  static String _fingerprintName(String name) =>
+      fixOcrZero(name.replaceAll(RegExp(r'\([^)]*\)'), '').replaceAll(RegExp(r'\s+'), '')).replaceAll(',', '').toLowerCase();
+
+  static String _fingerprintQty(String q) {
+    final d = double.tryParse(q.replaceAll(',', '').trim());
+    if (d == null) return q.trim();
+    return d == d.roundToDouble() ? d.toInt().toString() : d.toString();
+  }
+
+  /// 명세서 요약을 비교하기 좋게 다듬기 ("돼지등심(돈가스용)1kg|3.0|팩;…" → "돼지등심1kg|3|팩;…", 이름순). 예전에 저장한 요약에도 씀
+  static String normalizeFingerprint(String fp) {
+    final rows = <String>[];
+    for (final row in fp.split(';')) {
+      if (row.trim().isEmpty) continue;
+      final p = row.split('|');
+      rows.add(
+        '${_fingerprintName(p[0])}|${p.length > 1 ? _fingerprintQty(p[1]) : ''}|${p.length > 2 ? p.sublist(2).join('|').trim() : ''}',
+      );
+    }
+    rows.sort();
+    return rows.join(';');
+  }
+
+  /// 두 명세서 요약이 같은 명세서인지 (작은 읽기 차이는 무시)
+  static bool sameFingerprint(String a, String b) =>
+      a.trim().isNotEmpty && b.trim().isNotEmpty && normalizeFingerprint(a) == normalizeFingerprint(b);
+
+  /// 명세서로 한 번에 등록 [확인 완료]: 고른 품목에 받은 양을 재고로 넣고 입고 기록을 남김 (입고 탭을 거치지 않음).
+  /// [amounts]: 품목ID → (받은 양, 단위). 0 이하는 건너뜀. [newIds]: 이번에 새로 등록한 품목 (단위 종류를 바꿀 수 있음).
+  /// [rows]: 품목ID → 명세서 줄 (안전재고·단가 계산용). 같은 명세서를 이미 입고했으면 재고를 더하지 않고 문구를 돌려줌
+  /// [photo]: 찍은 명세서 사진 (있으면 명세서 보관함에 남김)
+  ({int count, String? error}) applyInvoiceStock(
+    InvoiceOcrResult r,
+    String? supplierId,
+    Map<String, (double, String)> amounts, {
+    Set<String> newIds = const {},
+    Map<String, OcrItem> rows = const {},
+    String? photo,
+  }) {
+    final sup = suppliers.where((x) => x.id == supplierId).firstOrNull;
+    final read = cleanSupplierName(r.supplier ?? '');
+    final supName = sup?.name ?? (read.isEmpty ? '직접 구매' : read);
+    final now = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final date = r.date ?? ymd(now);
+    final no = r.number ?? 'R-${now.year}${two(now.month)}${two(now.day)}-${two(now.hour)}${two(now.minute)}';
+    final fp = invoiceFingerprint(r);
+    final dup = invoiceDuplicate(r, supplierId: supplierId);
+    if (dup != null) return (count: 0, error: '이미 입고한 명세서예요 (${dup.date}). 재고는 더하지 않았어요.');
+
+    final changed = <Item>[];
+    for (final MapEntry(key: id, value: (n, unit)) in amounts.entries) {
+      var item = itemById(id);
+      if (item == null || n <= 0 || n.isNaN) continue;
+      final isNew = newIds.contains(id);
+      final o = rows[id];
+      if (unitFamily(unit) != unitFamily(item.unit)) {
+        if (!isNew) continue; // 있던 품목은 재고 단위를 바꾸지 않음
+        item = _replaceItemUnit(item, unitFamily(unit))..safe = 0; // 안전재고는 아래에서 받은 양으로 다시 계산
+      }
+      var qty = n * unitFactor(unit) / unitFactor(item.unit);
+      if (item.unit == '개') qty = (qty * 10).round() / 10;
+      // 새 품목의 안전재고: 자동값 그대로면 바뀐 받은 양의 30%로 다시 (사장님이 고친 값은 그대로)
+      if (isNew && (item.safe == 0 || (o != null && item.safe == _invoiceAutoSafe(o, item.unit)))) {
+        item.safe = autoSafe(qty * unitFactor(item.unit), unitFamily(item.unit)) / unitFactor(item.unit);
+      }
+      // 매입 단가: 명세서 1단위 단가 ÷ 1단위에 든 양 (단가를 아직 모를 때만, 덤 0원 제외)
+      if (o != null && (o.price ?? 0) > 0 && !o.isFree && item.unitCost == null) {
+        final b = baseUnitOf(o.unit, invoiceItemSpec(o));
+        final per = toStockUnit(item, b.perPack, b.unit);
+        if (per != null && per > 0) item.unitCost = o.price! / per;
+      }
+      if (sup != null && item.supplierId.isEmpty) item.supplierId = sup.id;
+      item.qty += qty;
+      item.lastReceived = date;
+      changed.add(item);
+      log(item.id, qty, '입고 승인(첫 등록 명세서) · $supName ($no)', kind: '입고');
+    }
+    if (changed.isEmpty) return (count: 0, error: null);
+    _save((repo) => repo.upsertItems(changed));
+    final rec = IntakeRecord(
+      invoiceNo: no,
+      supplier: supName,
+      date: date,
+      lineCount: changed.length,
+      mismatchCount: 0,
+      shortages: const [],
+      fingerprint: fp,
+      seconds: 0,
+      time: now,
+      items: [for (final x in changed) '${x.name} ${fmt(amounts[x.id]!.$1)}${amounts[x.id]!.$2}'],
+      amount: invoiceAmount([for (final o in r.items) (o.amount ?? (o.price ?? 0) * (o.qty ?? 0), o.isFree)]),
+    );
+    intakes.insert(0, rec);
+    _save((repo) => repo.addIntake(rec));
+    if (photo != null) _archivePhoto(rec, photo, copy: true);
+    notifyListeners();
+    return (count: changed.length, error: null);
+  }
+
+  /// 품목의 재고 단위만 바꾼 새 품목으로 바꿔 끼움 (새로 등록한 품목에서만 씀: 재고 0일 때)
+  Item _replaceItemUnit(Item x, String unit) {
+    final y = Item(
+      id: x.id,
+      name: x.name,
+      icon: x.icon,
+      unit: unit,
+      qty: x.qty,
+      safe: x.safe,
+      storage: x.storage,
+      lastReceived: x.lastReceived,
+      unitWeightG: x.unitWeightG,
+      description: x.description,
+      category: x.category,
+      weightSource: x.weightSource,
+      needsReview: x.needsReview,
+      unitCost: null, // 단위가 바뀌면 단가도 다시
+      prevCost: x.prevCost,
+      costChangedAt: x.costChangedAt,
+      supplierId: x.supplierId,
+    );
+    final i = items.indexWhere((e) => e.id == x.id);
+    if (i >= 0) items[i] = y;
+    return y;
   }
 
   /// 거래처 없이 등록한 품목들을 나중에 등록한 거래처에 연결 (거래처가 비어 있는 품목만)
@@ -1579,6 +2351,7 @@ class AppState extends ChangeNotifier {
     _save((r) => r.upsertItems([item]));
     for (final x in receipt.lines) {
       x.perPack = _perPackOf(x);
+      if (oneShotIntake) _toStockMode(x);
     }
     notifyListeners();
   }
@@ -1604,8 +2377,9 @@ class AppState extends ChangeNotifier {
   void refresh() => notifyListeners();
 
   String? _validateReceipt() {
-    for (final n in receipt.allQuantities) {
-      if (n < 0 || n > 100000) return '수량은 0 이상의 정수로 입력하세요.';
+    for (final l in receipt.lines) {
+      final max = l.stockMode ? stockLineMax : 100000; // 재고 단위 줄은 g·ml이라 수가 큼
+      if (l.expected < 0 || l.actual < 0 || l.expected > max || l.actual > max) return '수량은 0 이상의 정수로 입력하세요.';
     }
     return null;
   }
@@ -1741,9 +2515,15 @@ class AppState extends ChangeNotifier {
 
   /// 명세표 품목·수량 요약: "바질|2|팩;완숙토마토|4|박스" (이름순)
   static String receiptFingerprint(Receipt r) {
-    final rows = [for (final l in r.lines) '${l.name.replaceAll(RegExp(r'\s+'), '')}|${l.expected}|${l.unitText}']..sort();
+    // 읽은 그대로의 글자로 (받은 양을 재고 단위로 바꾸거나 고쳐도 같은 명세서면 같게). [품목 추가]한 줄은 빼고
+    final rows = [
+      for (final l in r.lines)
+        if (!l.manual) l.fpKey.isNotEmpty ? l.fpKey : fingerprintRow(l),
+    ]..sort();
     return rows.join(';');
   }
+
+  static String fingerprintRow(ReceiptLine l) => '${l.name.replaceAll(RegExp(r'\s+'), '')}|${l.expected}|${l.unitText}';
 
   /// 이미 승인한 명세표와 같은지: 같은 거래처 + (명세표에서 읽은 번호가 같거나, 명세표에서 읽은 날짜·품목·수량이 모두 같음)
   IntakeRecord? get duplicateIntake {
@@ -1755,7 +2535,7 @@ class AppState extends ChangeNotifier {
     for (final x in intakes) {
       if (normalizeStoreName(x.supplier) != sup) continue;
       if (numberRead && x.invoiceNo.trim() == receipt.id.trim()) return x;
-      if (dateRead && fp.isNotEmpty && x.fingerprint == fp && x.date == receipt.date) return x;
+      if (dateRead && x.date == receipt.date && sameFingerprint(x.fingerprint, fp)) return x;
     }
     return null;
   }
@@ -1798,6 +2578,9 @@ class AppState extends ChangeNotifier {
         : '명세표의 받는 업체명(${invoiceRecipient ?? ''})이 우리 매장(${member?.storeName ?? ''})과 달라요. 확인 후 승인해 주세요.';
   }
 
+  /// 손글씨 명세표를 AI가 읽을 때 알려 줄 품목명: 등록한 품목, 아직 없으면(초기 등록) 자주 쓰는 식자재 이름
+  List<String> get aiItemHints => items.isNotEmpty ? [for (final x in items) x.name] : [for (final x in seedItems()) x.name];
+
   /// 마지막 인식이 실패했는지 (1단계에 다시 시도 안내)
   bool ocrFailed = false;
 
@@ -1816,14 +2599,13 @@ class AppState extends ChangeNotifier {
     try {
       var r = await readInvoice(path, [for (final x in items) x.name]);
       bool weak(InvoiceOcrResult x) => x.lineCount == 0 || x.items.isEmpty || x.items.every((o) => o.qty == null);
-      if (weak(r) && r.lineCount > 0 && LlmService.instance.isReady) {
-        // 손글씨·흐린 명세표: 읽은 글자를 AI(Gemini)가 품목 줄로 정리 (사장님 확인 필수)
+      if (weak(r) && LlmService.instance.isReady) {
+        // 손글씨·흐린 명세표 (12/12): 사진을 AI(Gemini)가 직접 읽음, 안 되면 읽은 글자를 정리. 10초 안 (사장님 확인 필수)
         ocrStage = 'AI가 손글씨 명세표를 정리하는 중…';
         notifyListeners();
-        final text = await LlmService.instance.structureInvoice(r.rawText);
-        final aiItems = text == null ? <OcrItem>[] : parseAiInvoiceLines(text);
-        if (aiItems.any((o) => o.qty != null)) {
-          r = r.withItems(aiItems);
+        final ai = await readInvoiceWithAi(path, r, knownNames: aiItemHints, storeName: member?.storeName ?? '');
+        if (ai != null) {
+          r = ai;
           invoiceByAi = true;
         }
         ocrStage = '';
@@ -1916,8 +2698,17 @@ class AppState extends ChangeNotifier {
         ),
     ];
     for (final (i, l) in rc.lines.indexed) {
+      final o = r.items[i];
       l.perPack = _perPackOf(l);
-      l.qtyUnread = r.items[i].qty == null;
+      l.qtyUnread = o.qty == null;
+      // 읽은 그대로 남김: 재고 단위로 바꾼 뒤에도 '명세서 1kg · 3팩'·중복 확인·금액에 씀 (12/12)
+      l
+        ..ocrQty = o.qty
+        ..ocrUnit = o.unit
+        ..fpKey = fingerprintRow(l)
+        ..invoiceText = o.unit.isEmpty && l.spec.isNotEmpty && o.qty != null
+            ? '${o.qty} × ${l.spec}'
+            : [if (l.spec.isNotEmpty) l.spec, if (o.qty != null) '${o.qty}${o.unit}'].join(' · ');
     }
     ocrMissing = [for (final o in r.items) if (o.qty == null) o.name];
     supplierAutoAdded = false;
@@ -1997,8 +2788,8 @@ class AppState extends ChangeNotifier {
       changes[item.id] = (changes[item.id] ?? 0) + qty;
       log(item.id, qty, '입고 승인${l.free ? '(덤·서비스 0원)' : ''}${manualIntake ? (fromExpected ? '(발주 입고)' : '(명세표 없음)') : ''} · $sup (${r.id})', kind: '입고');
       // 미입고(부족)는 거래처별 이력으로 남김
-      if (l.diff < 0) log(item.id, 0, '미입고 ${-l.diff}${l.unitText} · $sup (${r.id})');
-      if (l.diff > 0 && r.excess == 'return') log(item.id, 0, '초과분 반품 ${l.diff}${l.unitText} · $sup (${r.id})');
+      if (l.diff < 0) log(item.id, 0, '미입고 ${lineQtyText(l, -l.diff)} · $sup (${r.id})');
+      if (l.diff > 0 && r.excess == 'return') log(item.id, 0, '초과분 반품 ${lineQtyText(l, l.diff)} · $sup (${r.id})');
     }
     _save((repo) => repo.upsertItems(changes.keys.map(itemById).whereType<Item>()));
     // 입고 기록: 거래처별 불일치 통계·처리 시간
@@ -2012,29 +2803,80 @@ class AppState extends ChangeNotifier {
       mismatchCount: r.mismatchCount,
       shortages: [
         for (final l in r.activeLines)
-          if (l.diff != 0) '${itemById(l.itemId!)?.name ?? l.name} ${l.diff.abs()}${l.unitText} ${l.diff < 0 ? '부족' : '초과'}',
+          if (l.diff != 0) '${itemById(l.itemId!)?.name ?? l.name} ${lineQtyText(l, l.diff.abs())} ${l.diff < 0 ? '부족' : '초과'}',
       ],
-      freeItems: [for (final l in r.freeLines) '${itemById(l.itemId!)?.name ?? l.name} ${r.acceptedOf(l)}${l.unitText}'],
+      freeItems: [for (final l in r.freeLines) '${itemById(l.itemId!)?.name ?? l.name} ${lineQtyText(l, r.acceptedOf(l))}'],
       fingerprint: manualIntake ? '' : receiptFingerprint(r),
       seconds: secs,
       time: DateTime.now(),
+      items: [for (final l in r.activeLines) '${itemById(l.itemId!)?.name ?? l.name} ${lineAmountText(l, r.acceptedOf(l))}'],
+      amount: invoiceAmount([for (final l in r.activeLines) ((l.unitPrice ?? 0) * l.invoiceQty, l.free)]),
     );
     intakes.insert(0, rec);
     _save((repo) => repo.addIntake(rec));
-    _completeExpected(invoiceSupplier, sup);
+    final invoicePhoto = photos['invoice'];
+    if (invoicePhoto != null) _archivePhoto(rec, invoicePhoto);
+    _completeExpected(invoiceSupplier, sup, [
+      for (final l in r.lines)
+        if (l.itemId != null) l.itemId!,
+    ]);
     receiptApproved = true;
-    intakeAddedSupplierId = null; // 입고 확정: 자동 등록한 거래처·품목은 그대로 둠
+    // 입고 확정: 자동 등록한 거래처·품목은 그대로 둠. 단, 제외한 줄에만 있던 새 품목은 등록도 취소 (12/12)
+    deleteItems([
+      for (final id in intakeAddedItemIds)
+        if (!r.lines.any((l) => !l.excluded && l.itemId == id)) id,
+    ]);
+    intakeAddedSupplierId = null;
     intakeAddedItemIds = [];
     intakeStep = 4;
     notifyListeners();
     return '입고 승인 완료 (처리 시간 ${secs ~/ 60}분 ${secs % 60}초)${priceChanged == 0 ? '' : ' · 단가 변동 $priceChanged개'}';
   }
 
+  // ---------------- 명세서 보관함 (12/12) ----------------
+  /// 입고 기록의 명세서 사진 칸 이름 (승인 시각 밀리초). 사진은 이 휴대폰에만 있음 (Firestore에는 입고 기록만)
+  static String archiveSlot(IntakeRecord r) => 'archive_${r.time.millisecondsSinceEpoch}';
+
+  /// 입고 기록의 명세서 사진 (없거나 다른 휴대폰에서 찍었으면 null)
+  String? archivePhoto(IntakeRecord r) => photos[archiveSlot(r)];
+
+  /// 명세서 줄 수량 글자: "2병", 단위를 못 읽었으면 "2 × 1L"
+  static String lineAmountText(ReceiptLine l, num n) => l.stockMode
+      ? lineQtyText(l, n)
+      : l.unitLabel.isEmpty && l.basePerPack != 1
+          ? '${fmt(n)} × ${l.spec.isNotEmpty ? l.spec : '${fmt(l.basePerPack)}${l.baseUnit}'}'
+          : '${fmt(n)}${l.unitText}';
+
+  /// 명세서 금액 합계 (덤·서비스 빼고): (금액, 덤인지) 목록
+  static int invoiceAmount(Iterable<(int, bool)> lines) => lines.fold(0, (a, x) => x.$2 || x.$1 <= 0 ? a : a + x.$1);
+
+  /// 명세서 사진을 보관함 칸으로: 입고 탭 사진은 칸만 옮기고(새 입고 때 지워지지 않게), 초기 등록 사진은 앱 폴더로 복사
+  void _archivePhoto(IntakeRecord rec, String path, {bool copy = false}) {
+    final slot = archiveSlot(rec);
+    photos = {...photos, slot: path};
+    if (kIsWeb) return;
+    final Future<String?> job = copy ? PhotoStore.save(slot, path) : PhotoStore.moveSlot('invoice', slot);
+    job.then((p) {
+      if (p != null && p != path) {
+        photos = {...photos, slot: p};
+        notifyListeners();
+      }
+    }).catchError((Object e) {
+      debugPrint('명세서 보관 실패: $e');
+    });
+  }
+
   // ---------------- 입고 예정 명세표 ----------------
-  /// 이 거래처의 입고 예정 명세표를 처리 완료로 (입고 예정 목록에서 뺌)
-  void _completeExpected(Supplier? sup, String supName) {
+  /// 이 거래처의 입고 예정 명세표를 처리 완료로 (입고 예정 목록에서 뺌).
+  /// 같은 거래처에 입고 예정이 여러 건이면 이번에 받은 품목([itemIds])이 가장 많이 겹치는 건 (12/12: 월 채소·금 육류)
+  void _completeExpected(Supplier? sup, String supName, [List<String> itemIds = const []]) {
     final key = normalizeStoreName(sup?.name ?? supName);
-    final i = expectedDeliveries.indexWhere((e) => (sup != null && e.supplierId == sup.id) || normalizeStoreName(e.supplier) == key);
+    var i = -1, best = -1;
+    for (final (j, e) in expectedDeliveries.indexed) {
+      if (!((sup != null && e.supplierId == sup.id) || normalizeStoreName(e.supplier) == key)) continue;
+      final hit = e.lines.where((l) => itemIds.contains(l.itemId)).length;
+      if (hit > best) (i, best) = (j, hit);
+    }
     if (i < 0) return;
     expectedDeliveries = [...expectedDeliveries]..removeAt(i);
     final list = expectedDeliveries;
@@ -2136,6 +2978,28 @@ class AppState extends ChangeNotifier {
       });
     }
     return out;
+  }
+
+  /// 이 이름으로 바꿀 수 있는지 (바꾸지는 않음): 비었거나 다른 품목과 이름이 같으면(띄어쓰기 무시) 오류 문구
+  String? itemNameError(Item item, String name) {
+    final key = name.replaceAll(RegExp(r'\s+'), '');
+    if (key.isEmpty) return '품목명을 입력하세요.';
+    if (items.any((x) => x.id != item.id && x.name.replaceAll(' ', '') == key)) return '같은 이름의 품목이 있습니다.';
+    return null;
+  }
+
+  /// 품목 이름 바꾸기 (재고 관리 › 품목 설정, 12/12 밤). 문제가 있으면 오류 문구, 바꿨거나 그대로면 null.
+  /// 메뉴 레시피 · 정기 발주 · 입고 예정 · 발주 문자는 품목ID로 이어져 있어 새 이름이 그대로 나옴.
+  /// 지난 재고 변동 이력 · 명세서 보관함 글자는 그때 이름 그대로 둠.
+  String? renameItem(Item item, String name) {
+    final err = itemNameError(item, name);
+    if (err != null) return err;
+    name = name.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (name == item.name) return null;
+    item.name = name;
+    _save((r) => r.upsertItems([item]));
+    notifyListeners();
+    return null;
   }
 
   String saveItemConfig(Item item, String safeText, String storage, String weightText, {String? category, String? supplierId}) {
@@ -2823,7 +3687,32 @@ class AppState extends ChangeNotifier {
 
   // ---------------- 설정 ----------------
   /// 거래처 저장. 문제가 있으면 오류 문구, 성공하면 null
-  String? saveSupplier(String? editId, String name, String phone, String type, [String bizNumber = '']) {
+  /// orderDays: 정기 발주 요일 (1=월 … 7=일). null이면 수정할 때 기존 값을 그대로 둠
+  /// orderMinute: 정기 발주 시간 (자정부터 몇 분, 540 = 오전 9:00). null이면 수정할 때 기존 값, 새 거래처는 오전 9:00
+  /// (orderDays·orderMinute는 '전체 품목' 정기 발주 1개로 저장하는 예전 방식)
+  /// orderPlans: 정기 발주 묶음들 (12/12, 거래처 화면). 넘기면 위 두 값보다 먼저. 요일이 없는 묶음은 빼고 저장
+  String? saveSupplier(
+    String? editId,
+    String name,
+    String phone,
+    String type, [
+    String bizNumber = '',
+    List<int>? orderDays,
+    int? orderMinute,
+    List<OrderPlan>? orderPlans,
+  ]) {
+    final days = orderDays == null ? null : ({...orderDays.where((d) => d >= 1 && d <= 7)}.toList()..sort());
+    final minute = orderMinute?.clamp(0, 24 * 60 - 1);
+    final plans = orderPlans == null
+        ? null
+        : [
+            for (final p in orderPlans)
+              if (p.days.any((d) => d >= 1 && d <= 7))
+                p.copy()
+                  ..name = p.name.trim()
+                  ..days = ({...p.days.where((d) => d >= 1 && d <= 7)}.toList()..sort())
+                  ..minute = p.minute.clamp(0, 24 * 60 - 1),
+          ];
     name = name.trim();
     phone = phone.trim();
     type = type.trim();
@@ -2841,15 +3730,96 @@ class AppState extends ChangeNotifier {
             ..phone = phone
             ..businessType = type
             ..bizNumber = biz;
+          if (plans != null) {
+            x.orderPlans = plans;
+          } else if (days != null) {
+            // 예전 방식(요일만): 이 거래처 품목을 모두 고른 묶음 1개
+            x.orderPlans = [
+              if (days.isNotEmpty)
+                OrderPlan(
+                  id: x.orderPlans.isEmpty ? 'plan${DateTime.now().millisecondsSinceEpoch}' : x.orderPlans.first.id,
+                  days: days,
+                  minute: minute ?? x.orderMinute,
+                  itemIds: [
+                    for (final i in items)
+                      if (i.supplierId == x.id) i.id,
+                  ],
+                ),
+            ];
+          } else if (minute != null) {
+            for (final p in x.orderPlans) {
+              p.minute = minute;
+            }
+          }
         }
       }
     } else {
-      suppliers.add(Supplier(id: 'sup${DateTime.now().millisecondsSinceEpoch}', name: name, phone: phone, businessType: type, bizNumber: biz));
+      suppliers.add(
+        Supplier(
+          id: 'sup${DateTime.now().millisecondsSinceEpoch}',
+          name: name,
+          phone: phone,
+          businessType: type,
+          bizNumber: biz,
+          orderDays: days,
+          orderMinute: minute ?? Supplier.defaultOrderMinute,
+          orderPlans: plans,
+        ),
+      );
     }
     _save((r) => r.upsertSuppliers(suppliers));
     notifyListeners();
     return null;
   }
+
+  /// 정기 발주 묶음 하나 저장 (거래처 관리 › 정기 발주 탭). 문제가 있으면 오류 문구, 성공하면 null.
+  /// 품목은 그 거래처에서 입고받은 품목만 남김. 같은 ID가 있으면 바꾸고, 없으면 추가
+  String? saveOrderPlan(String supplierId, OrderPlan plan) {
+    final sup = suppliers.where((x) => x.id == supplierId).firstOrNull;
+    if (sup == null) return '거래처를 찾을 수 없어요.';
+    final days = ({...plan.days.where((d) => d >= 1 && d <= 7)}.toList()..sort());
+    if (days.isEmpty) return '요일을 골라 주세요.';
+    final ids = [
+      for (final x in items)
+        if (x.supplierId == sup.id && plan.itemIds.contains(x.id)) x.id,
+    ];
+    if (ids.isEmpty) return '품목을 골라 주세요.';
+    final p = OrderPlan(
+      id: plan.id,
+      name: plan.name.trim(),
+      days: days,
+      minute: plan.minute.clamp(0, 24 * 60 - 1),
+      itemIds: ids,
+      qty: {
+        for (final id in ids)
+          if ((plan.qty[id] ?? 0) > 0) id: plan.qty[id]!,
+      },
+    );
+    final i = sup.orderPlans.indexWhere((x) => x.id == p.id);
+    sup.orderPlans = [...sup.orderPlans];
+    i < 0 ? sup.orderPlans.add(p) : sup.orderPlans[i] = p;
+    _save((r) => r.upsertSuppliers(suppliers));
+    notifyListeners();
+    return null;
+  }
+
+  /// 정기 발주 묶음 하나 지우기
+  void deleteOrderPlan(String supplierId, String planId) {
+    final sup = suppliers.where((x) => x.id == supplierId).firstOrNull;
+    if (sup == null) return;
+    sup.orderPlans = [
+      for (final p in sup.orderPlans)
+        if (p.id != planId) p,
+    ];
+    _save((r) => r.upsertSuppliers(suppliers));
+    notifyListeners();
+  }
+
+  /// 어느 정기 발주에도 없는 그 거래처 품목 (발주하기에서 직접 발주)
+  List<Item> itemsOutsidePlans(Supplier sup) => [
+        for (final x in items)
+          if (x.supplierId == sup.id && !sup.orderPlans.any((p) => p.allItems || p.itemIds.contains(x.id))) x,
+      ];
 
   void deleteSupplier(String id) {
     suppliers.removeWhere((x) => x.id == id);
@@ -2920,12 +3890,55 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ---------------- 초기 등록: ① 거래처 → ② 재고 품목 → ③ 메뉴 ----------------
+  // ---------------- 초기 등록: ① 거래처 → ② 재고 품목 (필수) · ③ 메뉴 (선택, 12/12) ----------------
+  /// 명세서 한 장으로 ①②가 끝나면 바로 등록 완료. 메뉴는 나중에 넣어도 됨
+  /// (메뉴가 없으면 판매할 때 재고 자동 차감·메뉴 원가만 안 됨)
   bool get setupSuppliersDone => suppliers.isNotEmpty;
   bool get setupItemsDone => items.isNotEmpty;
   bool get setupMenusDone => menus.isNotEmpty;
-  int get setupDoneCount => [setupSuppliersDone, setupItemsDone, setupMenusDone].where((x) => x).length;
-  bool get setupComplete => setupDoneCount == 3;
+  static const setupRequiredCount = 2; // 필수 단계 수 (거래처·재고 품목)
+  int get setupDoneCount => [setupSuppliersDone, setupItemsDone].where((x) => x).length;
+  bool get setupComplete => setupDoneCount == setupRequiredCount;
+
+  // ---------------- 메뉴 화면에서 목록에 없는 재료 바로 등록 (12/12) ----------------
+  static const ingredientUnits = ['개', 'g', 'ml'];
+
+  /// 메뉴 레시피용 새 재료: 이름·단위만 받아 재고 0으로 등록 (안전재고 0 → 품목 관리에서 '정보 입력 필요').
+  /// 같은 이름 품목이 있으면 새로 만들지 않고 그 품목을 돌려줌 (existed: true)
+  ({String? id, bool existed, String? error}) addIngredientFromMenu(String name, String unit) {
+    name = name.trim();
+    if (name.isEmpty) return (id: null, existed: false, error: '재료 이름을 넣어 주세요.');
+    if (!ingredientUnits.contains(unit)) return (id: null, existed: false, error: '단위를 골라 주세요.');
+    final same = _sameNameItem(name);
+    if (same != null) return (id: same.id, existed: true, error: null);
+    final info = guessItemInfo(name);
+    final item = Item(
+      id: _newItemId(),
+      name: name,
+      icon: info.icon,
+      unit: unit,
+      qty: 0,
+      safe: 0,
+      storage: info.storage,
+      lastReceived: '',
+      unitWeightG: null,
+      description: '낱개',
+      category: info.category,
+    );
+    items.add(item);
+    _save((r) => r.upsertItems([item]));
+    notifyListeners();
+    return (id: item.id, existed: false, error: null);
+  }
+
+  /// 메뉴를 저장하지 않고 나가면, 그 화면에서 새로 만든 재료를 지움 (레시피에 쓰이거나 재고·기록이 생긴 품목은 남김)
+  int discardMenuIngredients(Iterable<String> ids) {
+    final targets = {
+      for (final id in ids)
+        if (itemById(id) case final x? when x.qty == 0 && !history.any((h) => h.itemId == id)) id,
+    };
+    return targets.isEmpty ? 0 : deleteItems(targets);
+  }
 
   // ---------------- 홈 '우리 가게' 카드 (초기 등록 후): 품목 · 메뉴 · 거래처 ----------------
   bool _isToday(DateTime t) {
@@ -3082,7 +4095,7 @@ class AppState extends ChangeNotifier {
     deliveryPackItemId = d.deliveryPackItemId;
     deliveryPackBasis = d.deliveryPackBasis;
     expectedDeliveries = [...d.expected];
-    // 이미 운영 중인 가게처럼: 지난 10일 입고·POS 판매·폐기 기록 (품목 최근입고일도 맞춰짐)
+    // 이미 운영 중인 가게처럼: 11월 2일부터 어제까지 입고·POS 판매·폐기 기록 (품목 최근입고일도 맞춰짐)
     final rec = buildDemoRecords(
       items: items,
       menus: menus,
@@ -3092,14 +4105,25 @@ class AppState extends ChangeNotifier {
     );
     history.addAll(rec.history);
     intakes.addAll(rec.intakes);
-    // 재고 대시보드 월간 그래프가 비지 않게: 올해 1월 1일 ~ 자세한 기록 전날까지 하루 금액 요약
-    dailySummary = buildDemoDailySummary(recent: rec.history, unitCost: {for (final x in items) x.id: x.unitCost ?? 0});
+    // 발주 화면 '평소 발주량': 지난 입고 수량으로 채움 (비어 있으면 안전재고 2배로만 나옴)
+    orderQtyLog = {
+      for (final e in rec.orderQtyLog.entries) e.key: [...e.value],
+    };
+    final qtyLog = {
+      for (final e in orderQtyLog.entries) e.key: [...e.value],
+    };
+    // 12/13: 11월 2일에 앱을 쓰기 시작한 가게 → 그 전 날짜 금액 요약은 없음 (예전에 저장된 1월~ 요약도 빈 값으로 덮어씀)
+    dailySummary = {};
     final summary = dailySummary;
     _save((r) async {
       await r.replaceAll(d);
       await r.addRecords(history: rec.history, intakes: rec.intakes);
       await r.saveDailySummary(summary);
+      await r.saveOrderQtyLog(qtyLog);
     });
+    // 오늘 발주일 알림을 다시 띄울 수 있게 '오늘 보냄' 기록을 지운 뒤 한 번 더 알림 (MainShell이 다시 예약)
+    final uid = storeUid;
+    if (uid != null) unawaited(NotifyService.resetOrderDayShown(uid).then((_) => notifyListeners()));
     notifyListeners();
   }
 
@@ -3151,7 +4175,11 @@ class InvoiceAutoResult {
     required this.skipped,
     required this.unreadable,
     required this.similar,
+    this.rows = const {},
   });
+
+  /// 품목ID → 그 품목의 명세서 줄 (새로 등록한 품목 + 이름이 같아 건너뛴 품목). 받은 양 기본값용
+  final Map<String, OcrItem> rows;
 
   /// 연결된 거래처 (못 읽었거나 등록에 실패하면 null)
   final String? supplierId;

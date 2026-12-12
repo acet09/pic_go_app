@@ -44,7 +44,7 @@ final List<QuickMenu> allQuickMenus = [
   QuickMenu('items', '품목 추가', Icons.add_box_rounded, (c, s) => _push(c, const ItemAddScreen(backLabel: '홈'))),
   QuickMenu('recipe', '메뉴·레시피', Icons.restaurant_menu_rounded, (c, s) => _push(c, const MenuListScreen())),
   QuickMenu('usage', '폐기·추가 소모', Icons.delete_sweep_rounded, (c, s) => _push(c, const UsageScreen())),
-  QuickMenu('restock', '발주하기', Icons.sms_rounded, (c, s) => _push(c, const RestockScreen())),
+  QuickMenu('restock', '발주하기', Icons.sms_rounded, (c, s) => openOrderChooser(c)), // [정기 발주] · [긴급 발주] (12/12)
   // 명세표 단가 × 레시피 → 메뉴 원가·마진율
   QuickMenu('cost', '메뉴 원가', Icons.payments_rounded, (c, s) => _push(c, const ReportScreen(initialTab: ReportScreen.tabPrice))),
   // 우리 품목의 공공 도매 시세 (가격과 등락만)

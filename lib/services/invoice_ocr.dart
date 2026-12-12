@@ -18,6 +18,7 @@ class OcrItem {
 
   /// 규격을 앱 기본단위로: "15kg" → (g, 15000), "1,000ml" → (ml, 1000), "1L" → (ml, 1000), 없으면 (개, 1)
   ({String unit, double perPack}) get baseUnit {
+    final spec = fixOcrZero(this.spec);
     final m = RegExp(r'([\d,.]+)\s*(kg|g|ml|l)', caseSensitive: false).firstMatch(spec.replaceAll(' ', ''));
     if (m == null) {
       // "30구", "30개", "10개입" → 1단위에 개 몇 개. 규격 없이 단위가 '판'이면 달걀 한 판 = 30개
@@ -36,9 +37,16 @@ class OcrItem {
   }
 }
 
+/// 글자 인식이 규격 숫자의 0을 영어 O로 읽은 것 바로잡기 ("생크림 1,00Oml" → "생크림 1,000ml", "1O0g" → "100g").
+/// 숫자로 시작해 단위(kg·g·ml·L·구·개입·개·입)로 끝나는 부분만 고침 (품목 이름 속 영어 O는 그대로) (12/12)
+String fixOcrZero(String s) => s.replaceAllMapped(
+      RegExp(r'\d[\d,.Oo]*(?=\s*(?:kg|ml|g|l|구|개입|개|입)(?![A-Za-z]))', caseSensitive: false),
+      (m) => m[0]!.replaceAll(RegExp('[Oo]'), '0'),
+    );
+
 /// 규격 칸이 없는 명세표("품목 및 규격" 한 칸)용: 품목명 끝의 규격을 꺼냄 ("바질 100g" → "100g", "달걀(특란) 30구" → "30구")
 String specFromName(String name) {
-  final m = RegExp(r'([\d,.]+\s*(?:kg|g|ml|l|L|구|개입))\s*$', caseSensitive: false).firstMatch(name.trim());
+  final m = RegExp(r'([\d,.]+\s*(?:kg|g|ml|l|L|구|개입))\s*$', caseSensitive: false).firstMatch(fixOcrZero(name.trim()));
   return m == null ? '' : m.group(1)!.replaceAll(' ', '');
 }
 
@@ -71,14 +79,15 @@ class InvoiceOcrResult {
   final List<OcrItem> items;
   final String rawText;
 
-  /// 품목만 바꾼 결과 (AI가 다시 읽은 품목으로 교체할 때)
-  InvoiceOcrResult withItems(List<OcrItem> list) => InvoiceOcrResult(
-        lineCount: lineCount,
-        supplier: supplier,
+  /// 품목만 바꾼 결과 (AI가 다시 읽은 품목으로 교체할 때).
+  /// AI가 읽은 거래처·전화·날짜는 휴대폰이 못 읽은 칸에만 채움 (인쇄된 글자를 읽은 쪽이 더 정확)
+  InvoiceOcrResult withItems(List<OcrItem> list, {String? supplier, String? supplierPhone, String? date}) => InvoiceOcrResult(
+        lineCount: lineCount > list.length ? lineCount : list.length,
+        supplier: this.supplier ?? supplier,
         supplierBiz: supplierBiz,
-        supplierPhone: supplierPhone,
+        supplierPhone: this.supplierPhone ?? supplierPhone,
         recipient: recipient,
-        date: date,
+        date: this.date ?? date,
         number: number,
         items: list,
         rawText: rawText,
@@ -88,11 +97,16 @@ class InvoiceOcrResult {
 /// AI(Gemini)가 돌려준 "품목명 | 규격 | 단위 | 수량 | 단가" 줄들을 품목으로 (손글씨 명세표용)
 List<OcrItem> parseAiInvoiceLines(String text) {
   final out = <OcrItem>[];
+  var first = true;
   for (final raw in text.split('\n')) {
-    final line = raw.replaceAll(RegExp(r'^[\s\-*•\d.)]+(?=[가-힣A-Za-z])'), '').trim();
+    // 번호 매김("1. " "2) " "- ")만 지움: "700 목걸이 명찰"의 700은 품목명이라 남김
+    final line = raw.replaceFirst(RegExp(r'^\s*(?:[-*•]\s+|\d{1,2}[.)]\s+)'), '').trim();
     if (!line.contains('|')) continue;
     final c = line.split('|').map((e) => e.trim()).toList();
-    if (c.isEmpty || !RegExp(r'[가-힣A-Za-z]{2,}').hasMatch(c[0]) || c[0].contains('품목')) continue;
+    final head = _isAiHeader(c, first: first);
+    first = false;
+    // 한 글자 품목(무·파·쌀·귤)도 받음 · 첫 줄(거래처 | 상호 | 전화 | 날짜)은 '거래처' 글자를 빼먹어도 거름
+    if (head || !RegExp(r'[가-힣]|[A-Za-z]{2,}').hasMatch(c[0]) || c[0].contains('품목')) continue;
     int? numOf(int i) => i < c.length ? int.tryParse(c[i].replaceAll(RegExp(r'[^0-9]'), '')) : null;
     final qty = numOf(3);
     out.add(OcrItem(
@@ -106,6 +120,47 @@ List<OcrItem> parseAiInvoiceLines(String text) {
   }
   return out;
 }
+
+final _aiDate = RegExp(r'^\d{4}-\d{2}-\d{2}$'), _aiPhone = RegExp(r'^\d{2,4}-\d{3,4}-\d{4}$');
+
+/// AI 답의 첫 줄 "거래처 | 상호 | 전화 | 날짜"인지. AI가 '거래처' 글자를 빼먹고
+/// "새벽시장 | 새벽시장 | 031-… | 2026-12-10"처럼 쓸 때가 있어서(12/12 측정 12장 중 8장), [first] 줄이 4칸 + 전화·날짜 모양이면 머리줄로 봄
+/// (단가 칸이 빠진 품목 줄을 머리줄로 잘못 보지 않게 모양 검사는 첫 줄만)
+bool _isAiHeader(List<String> c, {bool first = false}) {
+  if (c.isNotEmpty && c[0].replaceAll(RegExp(r'[\s:*]'), '') == '거래처') return true;
+  return first &&
+      c.length == 4 && (_aiDate.hasMatch(c[3]) || _aiPhone.hasMatch(c[2]) || (c[2] == '-' && c[3] == '-'));
+}
+
+/// AI(Gemini)가 사진에서 읽은 첫 줄 "거래처 | 상호 | 전화 | 날짜" (모르는 칸은 -)
+({String? supplier, String? phone, String? date}) parseAiInvoiceHeader(String text) {
+  var first = true;
+  for (final raw in text.split('\n')) {
+    if (!raw.contains('|')) continue;
+    final c = raw.split('|').map((e) => e.trim()).toList();
+    final head = _isAiHeader(c, first: first);
+    first = false;
+    if (c.length < 2 || !head) continue;
+    String? at(int i) => i < c.length && c[i].isNotEmpty && c[i] != '-' ? c[i] : null;
+    final phone = at(2);
+    final date = at(3);
+    return (
+      supplier: at(1),
+      phone: phone != null && _aiPhone.hasMatch(phone) ? phone : null,
+      date: date != null && _aiDate.hasMatch(date) ? date : null,
+    );
+  }
+  return (supplier: null, phone: null, date: null);
+}
+
+/// 사진 파일 확장자 → Gemini에 보낼 형식
+String imageMimeOf(String path) => switch (path.split('.').last.toLowerCase()) {
+      'png' => 'image/png',
+      'webp' => 'image/webp',
+      'heic' => 'image/heic',
+      'heif' => 'image/heif',
+      _ => 'image/jpeg',
+    };
 
 class _Line {
   _Line(this.text, this.box);
@@ -329,6 +384,7 @@ InvoiceOcrResult _parse(List<_Line> lines, String rawText, List<String> knownNam
 
   // 한 품목 줄에서 수량·규격·단위 읽기
   OcrItem readRow(_Line l, String name, [String inlineSpec = '', _RowTail? inline]) {
+    name = fixOcrZero(name); // "생크림 1,00Oml" → "생크림 1,000ml"
     final row = _sameRow(cells, l, slope).where((x) => x != l && !(x.cx >= l.box.left && x.cx <= l.box.right && (x.cy - l.cy).abs() < l.box.height)).toList();
     int? qty = _intOf(cellUnder(qtyHeader, row, (x) => _intOf(x.text) != null)?.text ?? '') ?? inline?.qty;
     if (qty == null) {
@@ -356,9 +412,10 @@ InvoiceOcrResult _parse(List<_Line> lines, String rawText, List<String> knownNam
       }
     }
     final specRe = RegExp(r'^[\d][\d,.]*\s*(kg|g|ml|L|l|구|개입|입)$', caseSensitive: false);
-    final spec = cellUnder(specHeader, row, (x) => specRe.hasMatch(x.compact))?.text ??
-        row.where((x) => x.cx > l.cx && specRe.hasMatch(x.compact)).map((x) => x.text).firstOrNull ??
-        inlineSpec;
+    bool isSpec(_Line x) => specRe.hasMatch(fixOcrZero(x.compact)); // 규격 칸의 0을 O로 읽어도 규격으로
+    final spec = fixOcrZero(cellUnder(specHeader, row, isSpec)?.text ??
+        row.where((x) => x.cx > l.cx && isSpec(x)).map((x) => x.text).firstOrNull ??
+        inlineSpec);
     final unit = cellUnder(unitHeader, row, (x) => _unitWords.contains(x.compact))?.compact ?? inline?.unit ?? '';
     final price = _moneyOf(cellUnder(priceHeader, row, (x) => _moneyOf(x.text) != null)?.text ?? '') ?? inline?.price;
     final amount = _moneyOf(cellUnder(amountHeader, row, (x) => _moneyOf(x.text) != null)?.text ?? '') ?? inline?.amount;
@@ -391,7 +448,7 @@ InvoiceOcrResult _parse(List<_Line> lines, String rawText, List<String> knownNam
       used.add(l);
       // 앞의 번호("1 ")·일자("11/27 ") 지우기, 뒤에 붙어 읽힌 단위·수량·금액("병 2 6,000 …") 떼어 내기
       final tail = _splitRowTail(_stripRowHead(l.text));
-      var name = tail.name;
+      var name = fixOcrZero(tail.name); // 규격의 0을 O로 읽어도 이름·규격을 나눔 ("생크림 1,00Oml")
       // "완숙토마토 5kg"처럼 품명 칸에 규격이 붙어 있으면 나눔
       var inlineSpec = '';
       final sm = RegExp(r'^(.*?[가-힣A-Za-z)])\s*(\d[\d,.]*\s*(?:kg|g|ml|L|l|구|개입))$', caseSensitive: false).firstMatch(name);

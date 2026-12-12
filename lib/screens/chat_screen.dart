@@ -138,7 +138,7 @@ class _Bubble extends StatelessWidget {
               const SizedBox(height: 8),
               AppButton(
                 label: '재입고 문자 만들기',
-                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RestockScreen(backLabel: 'AI 비서'))),
+                onPressed: () => openOrderChooser(context, backLabel: 'AI 비서'), // [정기 발주] · [긴급 발주] (12/12)
               ),
             ],
           ]),

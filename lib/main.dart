@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -6,6 +8,7 @@ import 'screens/auth_gate.dart';
 import 'screens/chat_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/intake_screen.dart';
+import 'screens/restock_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/splash_screen.dart';
 import 'screens/stock_screen.dart';
@@ -81,12 +84,60 @@ class _MainShellState extends State<MainShell> {
   ];
 
   late final AppState _state = context.read<AppState>();
+  Timer? _syncTimer;
+  String? _lastUid;
 
   @override
   void initState() {
     super.initState();
     _state.orderNotice.addListener(_showOrderNotice);
-    NotifyService.init(); // 재고 부족 상단 알림 (처음 한 번 권한 요청)
+    _state.addListener(_onStateChanged);
+    NotifyService.opened.addListener(_openFromNotice);
+    // 상단 알림 준비 (처음 한 번 권한 요청) → 발주일 알림 예약 · 알림을 눌러 켜졌으면 발주 화면
+    NotifyService.init().then((_) {
+      if (!mounted) return;
+      _onStateChanged();
+      _openFromNotice();
+    });
+  }
+
+  bool get _storeReady => _state.storeUid != null && !_state.storeLoading;
+
+  /// 재고·거래처가 바뀌면 잠시 뒤(몰아서 한 번) 정기 발주일 알림을 다시 예약. 로그아웃하면 예약을 지움
+  void _onStateChanged() {
+    final uid = _state.storeUid;
+    if (uid == null && _lastUid != null && !_state.storeLoading) {
+      _syncTimer?.cancel();
+      NotifyService.syncOrderDays(null, const []);
+    }
+    _lastUid = uid;
+    if (_storeReady) {
+      _syncTimer?.cancel();
+      _syncTimer = Timer(const Duration(seconds: 2), () {
+        if (mounted && _storeReady) NotifyService.syncOrderDays(_state.storeUid, _state.orderDayPlans);
+      });
+      _openFromNotice();
+    }
+  }
+
+  /// 상단 알림의 [발주하기]·[긴급 발주](또는 알림 본문)를 눌렀으면 그 거래처·품목이 채워진 발주 화면을 연다
+  void _openFromNotice() {
+    final link = NotifyService.opened.value;
+    if (link == null || !mounted || !_storeReady) return; // 매장 정보를 다 불러오면 다시 시도
+    final nav = MainShell.navKey.currentState;
+    if (nav == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _openFromNotice());
+      return;
+    }
+    NotifyService.opened.value = null;
+    nav.push(MaterialPageRoute(
+      builder: (_) => RestockScreen(
+        supplierId: link.supplierId.isEmpty ? null : link.supplierId,
+        itemIds: link.itemIds,
+        urgent: link.urgent,
+        planId: link.planId.isEmpty ? null : link.planId,
+      ),
+    ));
   }
 
   /// 웹 POS 주문을 처리하면 어느 화면에 있든 아래에 알림
@@ -110,7 +161,10 @@ class _MainShellState extends State<MainShell> {
 
   @override
   void dispose() {
+    _syncTimer?.cancel();
     _state.orderNotice.removeListener(_showOrderNotice);
+    _state.removeListener(_onStateChanged);
+    NotifyService.opened.removeListener(_openFromNotice);
     super.dispose();
   }
 

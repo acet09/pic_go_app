@@ -9,8 +9,9 @@ import 'menu_screens.dart';
 import 'settings_screen.dart' show SuppliersScreen, SubPage;
 import 'setup_photo.dart';
 
-/// 초기 가게정보 등록 카드: ① 거래처 → ② 재고 품목 → ③ 메뉴 (12/11 바코드 삭제)
-/// 로그인 후 홈에 보이고, 세 단계를 다 끝내면 '우리 가게' 카드로 바뀐다 (설정 > 초기 등록에서 다시 볼 수 있음).
+/// 초기 가게정보 등록 카드: ① 거래처 → ② 재고 품목 (필수) · ③ 메뉴 (선택, 12/12) (12/11 바코드 삭제)
+/// 로그인 후 홈에 보이고, ①②를 끝내면 '우리 가게' 카드로 바뀐다 (설정 > 초기 등록에서 다시 볼 수 있음).
+/// 메뉴는 재고에 없는 재료가 들어가면 바로 만들기 어려워서 선택으로 둠 (메뉴 화면에서 새 재료를 바로 등록할 수 있음).
 /// 지금 할 단계에 [직접 등록하기](기존 등록 화면)와 [촬영으로 등록]이 있다. 메뉴는 명세서에 없어서 직접 등록만.
 /// [촬영으로 등록]은 명세서 한 장으로 거래처와 재고 품목을 한 번에 자동 등록한다 (① 거래처 ② 재고 품목이 함께 완료).
 class SetupCard extends StatelessWidget {
@@ -43,13 +44,14 @@ class SetupCard extends StatelessWidget {
       ),
       _Step(
         title: '메뉴',
-        hint: '가게에서 파는 메뉴와 레시피 (판매하면 재고 자동 차감)',
+        hint: '나중에 해도 돼요 · 넣으면 판매할 때 재고가 자동으로 빠져요',
         done: s.setupMenusDone,
         status: '메뉴 ${s.menus.length}개 등록됨',
         page: () => const MenuListScreen(),
+        optional: true,
       ),
     ];
-    final current = steps.indexWhere((e) => !e.done); // 지금 할 단계 (-1이면 모두 완료)
+    final current = steps.indexWhere((e) => !e.done && !e.optional); // 지금 할 필수 단계 (-1이면 필수 단계 완료)
 
     return AppCard(
       padding: const EdgeInsets.fromLTRB(18, 20, 18, 10),
@@ -82,7 +84,16 @@ class SetupPage extends StatelessWidget {
 }
 
 class _Step {
-  const _Step({required this.title, required this.hint, required this.done, required this.status, required this.page, this.photo, this.edit});
+  const _Step({
+    required this.title,
+    required this.hint,
+    required this.done,
+    required this.status,
+    required this.page,
+    this.photo,
+    this.edit,
+    this.optional = false,
+  });
   final String title;
   final String hint;
   final bool done;
@@ -94,6 +105,9 @@ class _Step {
 
   /// 끝낸 단계의 [수정] (없으면 [page]를 엶)
   final void Function(BuildContext)? edit;
+
+  /// 선택 단계 (메뉴): 안 해도 등록 완료. 앞 단계 전에는 잠겨 있어도 안내 문구를 그대로 보여 줌
+  final bool optional;
 }
 
 class _StepRow extends StatelessWidget {
@@ -138,13 +152,19 @@ class _StepRow extends StatelessWidget {
               const SizedBox(width: 10),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(step.title,
-                      style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w800,
-                          color: locked ? AppColors.navInactive : AppColors.ink)),
+                  Row(children: [
+                    Text(step.title,
+                        style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: locked ? AppColors.navInactive : AppColors.ink)),
+                    if (step.optional && !step.done) ...[
+                      const SizedBox(width: 6),
+                      const AppBadge('선택'),
+                    ],
+                  ]),
                   const SizedBox(height: 2),
-                  Text(step.done ? step.status : (locked ? '앞 단계를 먼저 끝내 주세요' : step.hint),
+                  Text(step.done ? step.status : (locked && !step.optional ? '앞 단계를 먼저 끝내 주세요' : step.hint),
                       style: const TextStyle(fontSize: 11.5, color: AppColors.muted)),
                 ]),
               ),

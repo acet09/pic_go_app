@@ -28,9 +28,11 @@ void main() {
     expect(find.text('사장님'), findsNothing);
     // 상단 매장 카드: 회원 정보가 없으면 식당 이름 자리에 '우리 가게' + 아래 '우리 가게' 카드 제목 = 2곳
     expect(find.text('우리 가게'), findsNWidgets(2));
+    // 상단 카드: 초기 등록이 끝났으면 오늘 확인할 것 칩 3개 (12/12 뺐다가 다시 닮)
     expect(find.text('재고 부족 ${s.lowItems.length}'), findsOneWidget);
     expect(find.text('입고 예정 ${s.expectedDeliveries.length}'), findsOneWidget);
     expect(find.text('품절 임박 ${s.soonOutMenuCount}'), findsOneWidget);
+    expect(find.textContaining('초기 등록'), findsNothing);
     expect(find.text('재고'), findsOneWidget); // 하단 탭
   });
 

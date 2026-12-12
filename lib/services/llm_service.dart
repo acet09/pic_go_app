@@ -168,9 +168,10 @@ $question''', maxChars: 500);
 
   /// 손글씨·흐린 명세표: 글자 인식(OCR)으로 읽은 글자를 "품목명 | 규격 | 단위 | 수량 | 단가" 줄로 정리.
   /// 사진을 직접 보내지 않고, 휴대폰이 읽은 글자만 보낸다. 실패하면 null
-  Future<String?> structureInvoice(String ocrText) {
+  /// [fast] 손글씨 명세표처럼 빨리 끝내야 할 때: 사진 읽기와 같은 빠른 모델([photoModels])로
+  Future<String?> structureInvoice(String ocrText, {Duration timeout = const Duration(seconds: 40), bool fast = false}) {
     final text = ocrText.length > 2500 ? ocrText.substring(0, 2500) : ocrText;
-    return _generate('''
+    final prompt = '''
 아래는 거래명세표(납품서) 사진에서 글자 인식으로 읽은 글자야. 손글씨라서 순서가 섞이거나 틀린 글자가 있을 수 있어.
 품목 줄만 골라서 한 줄에 하나씩 다음 형식으로만 써. 설명은 쓰지 마.
 품목명 | 규격 | 단위 | 수량 | 단가
@@ -180,28 +181,124 @@ $question''', maxChars: 500);
 3. 덤·서비스로 적힌 품목은 단가를 0으로 써.
 
 [인식한 글자]
-$text''', maxChars: 1500);
+$text''';
+    return fast
+        ? _generateFast([TextPart(prompt)], maxChars: 1500, timeout: timeout)
+        : _generate(prompt, maxChars: 1500, timeout: timeout);
+  }
+
+  /// 손글씨 명세표 (12/12): 휴대폰 글자 인식이 품목·수량을 못 읽었을 때 사진을 Gemini가 직접 읽음.
+  /// 첫 줄 "거래처 | 상호 | 전화 | 날짜", 그 아래 "품목명 | 규격 | 단위 | 수량 | 단가" (→ [parseAiInvoiceHeader]·[parseAiInvoiceLines]).
+  /// 빠른 모델([photoModels])로 · [timeout] 넘기면 null
+  /// [knownNames] 이 가게 품목명: 흘려 쓴 글씨("오아오")를 가장 비슷한 등록 품목("토마토")으로 맞추게 함.
+  /// [storeName] 우리 가게 이름 (받는 쪽이라 품목·거래처가 아님)
+  Future<String?> readInvoicePhoto(Uint8List bytes, String mimeType,
+          {List<String> knownNames = const [], String storeName = '', Duration timeout = const Duration(seconds: 8)}) =>
+      _generateFast(
+        [
+          TextPart(invoicePhotoPromptFor(knownNames, storeName, today: DateTime.now())),
+          InlineDataPart(mimeType, bytes),
+        ],
+        maxChars: 2000,
+        timeout: timeout,
+      );
+
+  /// 손글씨 사진 읽기 전용 빠른 모델 (앞쪽부터, 안 되면 다음 것)
+  /// 12/12 측정 (명세서 사진 12장·품목 70개): 3.1-flash-lite 중앙 2.5초·p90 4.3초, 3.5-flash-lite 2.7초·3.9초,
+  /// 3.8-flash 22초·31초 (앱이 처음 고르는 모델이라 8초 제한에 걸려 실패). 인식률은 lite 두 모델이 같거나 더 높음
+  static const photoModels = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
+  static final _photoConfig = GenerationConfig(temperature: 0.1, maxOutputTokens: 1024);
+  final _photoBuilt = <String, GenerativeModel>{};
+
+  /// 빠른 모델로 답 만들기. 한도 초과(429)·모델 없음(404) 같은 오류면 다음 모델, 시간 초과면 바로 null
+  /// AI 비서가 답하는 중(busy)이어도 막지 않음
+  Future<String?> _generateFast(List<Part> parts, {required int maxChars, required Duration timeout}) async {
+    final sw = Stopwatch()..start();
+    for (final id in photoModels) {
+      final left = timeout - sw.elapsed;
+      if (left <= const Duration(milliseconds: 300)) break;
+      try {
+        final model = _photoBuilt[id] ??= FirebaseAI.googleAI().generativeModel(model: id, generationConfig: _photoConfig);
+        final r = await model.generateContent([Content.multi(parts)]).timeout(left);
+        var text = _clean(r.text ?? '');
+        if (text.length > maxChars) text = text.substring(0, maxChars);
+        if (text.isNotEmpty) return text;
+      } on TimeoutException {
+        return null; // 시간 초과: 다른 모델로 다시 묻지 않음 (제한 시간 안에 끝내기)
+      } catch (e) {
+        debugPrint('Gemini 사진 읽기 오류 ($id): $e');
+      }
+    }
+    return null;
+  }
+
+  static const invoicePhotoPrompt = '''
+이 사진은 식당이 받은 거래명세표(납품서·영수증·메모)야. 인쇄된 글자와 손글씨가 섞여 있을 수 있어.
+아래 형식으로만 써. 설명이나 마크다운은 쓰지 마.
+첫 줄은 맨 앞에 "거래처"라는 글자를 그대로 쓰고: 거래처 | 공급자 상호 | 공급자 전화번호 | 날짜(YYYY-MM-DD)
+그다음 품목마다 한 줄: 품목명 | 규격 | 단위 | 수량 | 단가
+규칙:
+1. 사진에 없는 품목이나 숫자는 지어내지 마. 못 읽은 칸은 - 로 써.
+2. 수량은 정수만. "3박스" "x2"처럼 붙어 있으면 숫자는 수량, 글자는 단위로 나눠 써. 합계·공급가액·세액·사업자 정보 줄은 품목에 넣지 마.
+3. 단가는 1개 값이야. 금액(수량×단가)만 적혀 있으면 금액÷수량을 단가로 써.
+4. 덤·서비스로 적힌 품목은 품목명만 쓰고 단가를 0으로 써.
+5. 줄을 그어 지운 품목은 빼.''';
+
+  /// 사진 읽기 프롬프트 + 오늘 날짜 · 이 가게 품목명 · 가게 이름 힌트 (품목명은 2,000자까지)
+  static String invoicePhotoPromptFor(List<String> knownNames, String storeName, {DateTime? today}) {
+    final b = StringBuffer(invoicePhotoPrompt);
+    if (today != null) {
+      final d = '${today.year}-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}';
+      b.write('\n6. 오늘은 $d 야. 날짜에 연도가 없으면 오늘이나 그 전의 가장 가까운 날짜로 써.');
+    }
+    final names = <String>[];
+    var len = 0;
+    for (final n in {for (final x in knownNames) x.trim()}) {
+      if (n.isEmpty || len + n.length > 2000) continue;
+      names.add(n);
+      len += n.length + 2;
+    }
+    if (names.isNotEmpty) {
+      b.write('''
+
+글씨를 흘려 써서 알아보기 어려우면 아래 [이 가게 품목명] 중 모양이 가장 비슷한 이름으로 써. 비슷한 이름이 없으면 보이는 대로 써.
+[이 가게 품목명]
+${names.join(', ')}''');
+    }
+    if (storeName.trim().isNotEmpty) {
+      b.write('''
+
+참고: "${storeName.trim()}"은 물건을 받는 우리 가게 이름이야. 품목이나 거래처로 쓰지 마.''');
+    }
+    return b.toString();
   }
 
   /// 프롬프트 하나로 답 만들기. 쓰던 모델이 없어졌으면 한 번 다시 골라서 재시도. 실패하면 null
-  Future<String?> _generate(String prompt, {required int maxChars, bool retried = false}) async {
+  Future<String?> _generate(String prompt, {required int maxChars, Duration timeout = const Duration(seconds: 40)}) =>
+      _generateParts([TextPart(prompt)], maxChars: maxChars, timeout: timeout);
+
+  Future<String?> _generateParts(List<Part> parts, {required int maxChars, required Duration timeout, bool retried = false}) async {
+    final sw = Stopwatch()..start();
     if (_model == null && _selecting != null) await _selecting;
     final model = _model;
     if (model == null || busy) return null;
     busy = true;
     notifyListeners();
     try {
-      final r = await model.generateContent([Content.text(prompt)]).timeout(const Duration(seconds: 40));
+      final left = timeout - sw.elapsed;
+      if (left <= Duration.zero) return null;
+      final r = await model.generateContent([Content.multi(parts)]).timeout(left);
       var text = _clean(r.text ?? '');
       if (text.length > maxChars) text = text.substring(0, maxChars);
       return text.isEmpty ? null : text;
     } catch (e) {
       debugPrint('Gemini 오류 ($_modelId): $e');
+      if (e is TimeoutException) return null; // 시간 초과: 다시 묻지 않음 (10초 안에 끝내기)
       final gone = RegExp(r'not found|404|not supported|deprecated|NOT_FOUND', caseSensitive: false).hasMatch('$e');
       if (gone && !retried) {
         busy = false;
         await retry(); // 다른 모델로 자동 교체
-        return _generate(prompt, maxChars: maxChars, retried: true);
+        return _generateParts(parts, maxChars: maxChars, timeout: timeout - sw.elapsed, retried: true);
       }
       if (!_looksOffline(e)) {
         errorMessage = _why(e);

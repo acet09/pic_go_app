@@ -3,18 +3,32 @@ import 'item.dart';
 
 /// 시연 데이터의 지난 운영 기록 (최신순). '이미 앱을 쓰고 있는 가게'처럼 보이게 함
 class DemoRecords {
-  DemoRecords(this.history, this.intakes);
+  DemoRecords(this.history, this.intakes, [this.orderQtyLog = const {}]);
   final List<HistoryEntry> history;
   final List<IntakeRecord> intakes;
+
+  /// 품목별 지난 발주(입고) 수량 (오래된 것 → 최근, 최근 10번) — 발주 화면 '평소 발주량'용
+  final Map<String, List<double>> orderQtyLog;
 }
 
-/// 지난 10일 동안의 POS 판매 · 입고 · 폐기 기록을 만든다.
+/// 시연 매장이 앱을 쓰기 시작한 날 (12/13: '최근 한 달' 대신 '11월 2일부터 쓴 가게'로 고정)
+final demoStartDate = DateTime(2026, 11, 2);
+
+/// 시연 기록 기간(일): [demoStartDate]부터 [today] 전날까지 (최소 10일 — 최근 9일 입고량을 정해 둬서)
+int demoRecordDaysAt(DateTime today) {
+  final days = (DateTime(today.year, today.month, today.day).difference(demoStartDate).inHours / 24).round();
+  return days < 10 ? 10 : days;
+}
+
+/// [demoStartDate](11월 2일)부터 어제까지의 POS 판매 · 입고 · 폐기 기록을 만든다.
 /// 판매는 하루에 홀·배달 묶음 주문 2건으로 남김 (사유 'POS 주문 #MMDD홀 (홀) · 메뉴 n · …' — 앱의 POS 주문 기록과 같은 형식)
 ///
-/// - 날짜는 [now](기본: 지금) 기준으로 계산하므로 언제 불러와도 '최근 10일' 기록이 된다.
+/// - 기록은 11월 2일부터 어제까지. 마지막 날은 [now](기본: 지금) 기준이라 언제 불러와도 어제까지 채워진다.
 /// - [items]의 현재 재고가 마지막 기록의 '변동 후 재고'가 되도록 거꾸로 맞춘다.
-/// - 입고는 A 한빛식자재 9·6·3일 전, B 다온축산 8·5·2일 전 (품목별 양은 _deliveryQty).
+/// - 입고는 3일마다: A 한빛식자재 3·6·9…일 전, B 다온축산 2·5·8…일 전.
+///   최근 9일은 정해 둔 양(_deliveryQty), 그보다 앞은 다음 입고 전까지 쓴 양만큼 (재고가 음수로 안 가게)
 /// - [items]의 최근입고일(lastReceived)도 마지막 입고 날짜로 바꾼다.
+/// - 최근 9일 입고한 양은 품목별 '지난 발주 수량'(orderQtyLog)으로도 돌려줌
 DemoRecords buildDemoRecords({
   required List<Item> items,
   required List<SaleMenu> menus,
@@ -34,34 +48,86 @@ DemoRecords buildDemoRecords({
     return null;
   }
 
-  // 메뉴별 하루 판매 (홀, 배달) — 10일 전 → 1일 전 순서
+  // 메뉴별 하루 판매 (홀, 배달) — 10일 전 → 1일 전 순서. 더 앞의 날은 이 10일을 되풀이
   const sales = <String, List<(int, int)>>{
     '토마토 샐러드': [(5, 2), (6, 1), (4, 2), (7, 3), (5, 1), (6, 2), (8, 3), (5, 2), (6, 1), (7, 2)],
     '크림파스타': [(7, 3), (8, 2), (6, 3), (9, 4), (7, 2), (8, 3), (10, 4), (7, 3), (8, 2), (9, 3)],
     '포크커틀렛': [(8, 4), (9, 3), (7, 4), (10, 5), (9, 3), (8, 4), (12, 6), (9, 4), (10, 3), (11, 5)],
   };
+  int saleIndex(int daysAgo) => ((10 - daysAgo) % 10 + 10) % 10;
+
+  /// [daysAgo]일 전 홀(또는 배달) 묶음: 품목별 사용량 · 메뉴 글자 · 그릇 수
+  (Map<String, double>, List<String>, int) batch(int daysAgo, bool hallBatch) {
+    final used = <String, double>{};
+    final parts = <String>[];
+    var count = 0;
+    for (final m in menus) {
+      final day = sales[m.name];
+      if (day == null) continue;
+      final n = hallBatch ? day[saleIndex(daysAgo)].$1 : day[saleIndex(daysAgo)].$2;
+      if (n <= 0) continue;
+      count += n;
+      parts.add('${m.name} $n');
+      for (final r in m.recipe) {
+        used[r.itemId] = (used[r.itemId] ?? 0) + r.qty * n;
+      }
+    }
+    if (!hallBatch && count > 0 && deliveryPackItemId.isNotEmpty && item(deliveryPackItemId) != null) {
+      used[deliveryPackItemId] = (used[deliveryPackItemId] ?? 0) + count;
+    }
+    return (used, parts, count);
+  }
+
+  /// [daysAgo]일 전 하루 사용량 (홀 + 배달)
+  Map<String, double> usedOn(int daysAgo) {
+    final out = <String, double>{};
+    for (final hall in const [true, false]) {
+      for (final e in batch(daysAgo, hall).$1.entries) {
+        out[e.key] = (out[e.key] ?? 0) + e.value;
+      }
+    }
+    return out;
+  }
+
+  // 오래된 입고(10일보다 앞)의 양: 다음 입고 전까지(3일) 쓴 양을 반올림 — 반올림 오차는 다음 입고로 넘김
+  final carry = <String, double>{};
+  double olderDeliveryQty(Item x, int daysAgo) {
+    var need = carry[x.id] ?? 0;
+    for (var d = daysAgo; d > daysAgo - 3; d--) {
+      need += usedOn(d)[x.id] ?? 0;
+    }
+    final step = x.unit == '개' ? 1.0 : (need >= 1000 ? 100.0 : 10.0);
+    final q = (need / step).round() * step;
+    carry[x.id] = need - q;
+    return q < 0 ? 0 : q;
+  }
+
+  final orderLog = <String, List<double>>{};
 
   // ---- 1) 일어난 순서대로 사건 만들기 (변동 후 재고는 나중에 채움) ----
   final events = <_Ev>[];
   final intakesOut = <IntakeRecord>[];
 
-  for (var i = 0; i < 10; i++) {
-    final daysAgo = 10 - i;
-    // 입고 (오전)
-    for (final (supId, days, hh) in [('supA', const [9, 6, 3], 10), ('supB', const [8, 5, 2], 11)]) {
-      if (!days.contains(daysAgo)) continue;
+  final days = demoRecordDaysAt(today);
+  for (var i = 0; i < days; i++) {
+    final daysAgo = days - i;
+    // 입고 (오전): 한빛 3일마다(3·6·9…), 다온 3일마다(2·5·8…)
+    for (final (supId, rest, hh) in [('supA', 0, 10), ('supB', 2, 11)]) {
+      if (daysAgo % 3 != rest) continue;
       final when = at(daysAgo, hh, 20);
       final sup = suppliers.where((s) => s.id == supId).map((s) => s.name).firstOrNull ?? supId;
       final no = supId == 'supA' ? '2026-${mmdd(when)}-05' : 'DO-${mmdd(when)}-05';
       final lines = <String>[];
       for (final x in items) {
         if (supplierOfItem[x.id] != supId) continue;
-        final q = _deliveryQty(x.id, daysAgo);
+        final q = daysAgo <= 9 ? _deliveryQty(x.id, daysAgo) : olderDeliveryQty(x, daysAgo);
         if (q <= 0) continue;
         events.add(_Ev(x.id, q, '입고 승인 · $sup ($no)', '입고', when));
         lines.add(x.id);
         x.lastReceived = ymd(when);
+        if (daysAgo <= 9) (orderLog[x.id] ??= []).add(q); // 평소 발주량은 최근 정해 둔 입고량으로 (자동 계산한 예전 양은 들쭉날쭉)
       }
+      if (lines.isEmpty) continue;
       // 5일 전 다온축산 입고: 생크림 1팩 미입고 (거래처별 불일치 통계용)
       final short = supId == 'supB' && daysAgo == 5;
       if (short) {
@@ -84,23 +150,7 @@ DemoRecords buildDemoRecords({
     // POS 판매 (밤): 홀 묶음 · 배달 묶음 (재료마다 재고이력 1줄)
     for (final hallBatch in const [true, false]) {
       final when = at(daysAgo, 21, hallBatch ? 30 : 40);
-      final used = <String, double>{};
-      final parts = <String>[];
-      var count = 0;
-      for (final m in menus) {
-        final day = sales[m.name];
-        if (day == null) continue;
-        final n = hallBatch ? day[i].$1 : day[i].$2;
-        if (n <= 0) continue;
-        count += n;
-        parts.add('${m.name} $n');
-        for (final r in m.recipe) {
-          used[r.itemId] = (used[r.itemId] ?? 0) + r.qty * n;
-        }
-      }
-      if (!hallBatch && count > 0 && deliveryPackItemId.isNotEmpty && item(deliveryPackItemId) != null) {
-        used[deliveryPackItemId] = (used[deliveryPackItemId] ?? 0) + count;
-      }
+      final (used, parts, _) = batch(daysAgo, hallBatch);
       final ch = hallBatch ? '홀' : '배달';
       final reason = 'POS 주문 #${mmdd(when)}$ch ($ch) · ${parts.join(' · ')}';
       for (final e in used.entries) {
@@ -128,7 +178,9 @@ DemoRecords buildDemoRecords({
       HistoryEntry(itemId: e.itemId, delta: e.delta, after: e.after, reason: e.reason, time: e.time, kind: e.kind),
   ];
   final intakes = intakesOut..sort((a, b) => b.time.compareTo(a.time));
-  return DemoRecords(history.reversed.toList(), intakes);
+  return DemoRecords(history.reversed.toList(), intakes, {
+    for (final e in orderLog.entries) e.key: e.value.length > 10 ? e.value.sublist(e.value.length - 10) : e.value,
+  });
 }
 
 /// [daysAgo]일 전 입고에서 받는 양 (품목 기본단위, 없으면 0)
@@ -140,11 +192,11 @@ double _deliveryQty(String id, int daysAgo) {
     'onion': {9: 15000},
     'basil': {9: 100, 6: 100},
     'garlic': {9: 1000, 6: 1000},
-    'cabbage': {9: 4000, 6: 4000},
+    'cabbage': {9: 4000, 6: 3000},
     'lemon': {3: 1000},
     'olive': {9: 1000, 6: 1000, 3: 2000},
     'pasta': {9: 4000, 6: 4000, 3: 4000},
-    'flour': {9: 2000, 6: 2000},
+    'flour': {9: 2000, 6: 1000},
     'crumbs': {9: 2000, 6: 2000},
     'cutsauce': {9: 2000, 6: 2000, 3: 2000},
     'pork': {8: 6000, 5: 6000, 2: 6000},
@@ -174,6 +226,7 @@ String _two(int v) => v.toString().padLeft(2, '0');
 /// 재고 대시보드 그래프용 '지난 운영 금액' 요약 (만원): 'yyyymmdd' → [입고, 판매 사용, 폐기, 파손·추가소모]
 ///
 /// 자세한 기록(최근 10일, [buildDemoRecords])보다 앞선 날, 올해 1월 1일부터 만든다.
+/// (12/13: 시연 매장은 11월 2일부터 쓴 가게라 [AppState.loadDemo]에서는 안 씀 — 1월부터 그래프가 차면 이야기가 어긋남)
 /// 재고이력을 1년치 쌓으면 문서가 수천 개라 하루 금액만 회원 문서 하나에 저장한다.
 /// - 기준값: 최근 10일 기록 × 품목 매입 단가의 하루 평균
 /// - 요일(금·토 많음, 월 적음) · 달(연말·가을 많음, 1~2월 적음) · 날마다 ±12% 흔들림 (날짜로 고정된 값이라 다시 불러와도 같음)

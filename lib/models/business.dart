@@ -41,6 +41,37 @@ class ReceiptLine {
   /// 명세서에서 수량을 읽지 못한 줄 (받은 수량을 넣으면 명세서 수량도 같이 채움)
   bool qtyUnread = false;
 
+  // ---- 명세서로 한 번에 입고 (12/12: 초기 등록 결과 화면과 같은 받은 양 칸) ----
+  /// 받은 양을 재고 단위 종류(개·g·ml)로 들고 있는 줄: expected·actual이 개·g·ml 수, unitLabel = baseUnit = 그 단위, basePerPack = 1
+  bool stockMode = false;
+
+  /// 받은 양을 보여 줄 단위 (g → kg, ml → L). 비어 있으면 아직 안 고름 (품목명을 못 읽은 줄)
+  String showUnit = '';
+
+  /// 명세서에서 읽은 수량·단위 (재고 단위로 바꾼 뒤에도 단위 바꾸기·금액 계산에 씀). 못 읽었으면 null
+  int? ocrQty;
+  String ocrUnit = '';
+
+  /// 명세서 줄 글자 ("1kg · 3팩"): 줄 아래 '명세서 …'
+  String invoiceText = '';
+
+  /// 읽은 그대로의 중복 확인 글자 (받은 양을 고쳐도 같은 명세서면 같게)
+  String fpKey = '';
+
+  /// 명세서 1단위 = 재고 몇 (재고 단위로 바꾸기 전 perPack, 단가 계산용)
+  double? packStock;
+
+  /// [품목 추가]로 직접 넣은 줄 (명세서에 없던 품목)
+  bool manual = false;
+
+  /// 받은 양을 보여 주는 단위 (고르지 않았으면 재고 단위 그대로)
+  String get shownUnit => showUnit.isNotEmpty ? showUnit : baseUnit;
+
+  /// 명세서 금액 계산용 수량 (명세서 단위)
+  int get invoiceQty => !stockMode
+      ? expected
+      : (ocrQty ?? (packStock == null || packStock! <= 0 ? 0 : (expected / packStock!).round()));
+
   int get diff => actual - expected;
   String get unitText => unitLabel.isNotEmpty ? unitLabel : baseUnit;
   String get specText => [spec, if (unitLabel.isNotEmpty && spec != unitLabel) unitLabel].where((e) => e.isNotEmpty).join('/');
@@ -73,12 +104,69 @@ class Receipt {
 
 /// 거래처
 class Supplier {
-  Supplier({required this.id, required this.name, required this.phone, required this.businessType, this.bizNumber = ''});
+  /// [orderPlans]를 넘기면 그대로 씀. [orderDays]·[orderMinute]만 넘기면 예전 방식 정기 발주 1개 ([OrderPlan.all],
+  /// 앱이 매장 데이터를 불러온 뒤 그 거래처에서 입고받은 품목을 모두 고른 묶음으로 바꿈)
+  Supplier(
+      {required this.id,
+      required this.name,
+      required this.phone,
+      required this.businessType,
+      this.bizNumber = '',
+      List<int>? orderDays,
+      int orderMinute = defaultOrderMinute,
+      List<OrderPlan>? orderPlans})
+      : orderPlans = orderPlans ??
+            [if (orderDays != null && orderDays.isNotEmpty) OrderPlan.all(days: orderDays, minute: orderMinute)];
   final String id;
   String name;
   String phone;
   String businessType;
   String bizNumber; // 사업자등록번호 (000-00-00000, 선택)
+
+  /// 정기 발주 묶음 (12/12): 한 거래처에 요일마다 다른 품목 (예: 월 오전 9:00 채소, 금 오전 10:00 육류)
+  List<OrderPlan> orderPlans;
+
+  /// 정기 발주 요일 전체 (1=월 … 7=일, 묶음들의 요일을 합침. 비어 있으면 정하지 않음)
+  List<int> get orderDays => ({for (final p in orderPlans) ...p.days}.toList()..sort());
+
+  /// 첫 정기 발주의 시간 (자정부터 몇 분). 정기 발주가 없으면 오전 9:00
+  int get orderMinute => orderPlans.isEmpty ? defaultOrderMinute : orderPlans.first.minute;
+
+  /// 발주 시간을 정하지 않았을 때 (오전 9:00, 예전 알림 시각과 같음)
+  static const defaultOrderMinute = 9 * 60;
+}
+
+/// 정기 발주 묶음 하나: 이름(채소·육류) · 요일 · 시간 · 품목 (12/12). 품목은 그 거래처에서 입고받은 품목 중에서만 고름
+class OrderPlan {
+  OrderPlan(
+      {required this.id,
+      this.name = '',
+      List<int>? days,
+      this.minute = Supplier.defaultOrderMinute,
+      List<String>? itemIds,
+      Map<String, double>? qty,
+      this.allItems = false})
+      : days = days ?? [],
+        itemIds = itemIds ?? [],
+        qty = qty ?? {};
+
+  /// 예전 데이터('발주 요일'·'시간'만 있던 거래처): 품목을 아직 안 고른 표시.
+  /// AppState가 불러온 뒤 그 거래처 품목을 모두 고른 보통 묶음으로 바꿈 (화면에서 '전체 품목'은 고를 수 없음)
+  OrderPlan.all({List<int>? days, int minute = Supplier.defaultOrderMinute})
+      : this(id: 'all', days: days, minute: minute, allItems: true);
+
+  final String id;
+  String name; // 빈 칸이면 화면에서 '정기 발주'
+  List<int> days; // 1=월 … 7=일
+  int minute; // 자정부터 몇 분 (540 = 오전 9:00)
+  List<String> itemIds; // 이 묶음 품목
+
+  /// 품목ID → 한 번에 시킬 양 (품목 재고단위, 12/12). 없는 품목은 화면에서 평소 발주량
+  Map<String, double> qty;
+  bool allItems; // 예전 데이터 표시 (위 [OrderPlan.all]). 새로 만들 때는 늘 false
+
+  OrderPlan copy() =>
+      OrderPlan(id: id, name: name, days: [...days], minute: minute, itemIds: [...itemIds], qty: {...qty}, allItems: allItems);
 }
 
 /// 레시피 재료 한 줄 (메뉴 1개 기준)

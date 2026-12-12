@@ -175,7 +175,16 @@ class TrendBadge extends StatelessWidget {
 /// 일별 시세가 아직 없으면(서비스 신청 전·연결 실패) 예전 '도매 시세' 카드를 대신 보여 준다.
 /// 가격과 오르내림만 보여 준다 (주문량 권유 없음: 판단은 사장님).
 class PriceTrendCard extends StatefulWidget {
-  const PriceTrendCard({super.key});
+  const PriceTrendCard({super.key, this.itemIds, this.emptyText, this.firstItemId});
+
+  /// 이 품목만 보여 줌 (발주 화면: 고른 거래처 품목). null이면 우리 매장 품목 모두
+  final Set<String>? itemIds;
+
+  /// [itemIds] 중 시세가 있는 품목이 없을 때 안내 (예: "다온축산 품목은 도매 시세가 없어요")
+  final String? emptyText;
+
+  /// 이 품목을 맨 위에 (12/12 밤: 발주 화면에서 품목의 시세 글자 ▲14%를 눌러 왔을 때)
+  final String? firstItemId;
 
   @override
   State<PriceTrendCard> createState() => _PriceTrendCardState();
@@ -193,8 +202,21 @@ class _PriceTrendCardState extends State<PriceTrendCard> {
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
-    final list = s.trendItems;
-    if (list.isEmpty) return const MarketPriceCard();
+    final all = s.trendItems;
+    if (all.isEmpty) return const MarketPriceCard();
+    final ids = widget.itemIds;
+    final picked = ids == null ? all : [for (final e in all) if (ids.contains(e.$1.id)) e];
+    final first = widget.firstItemId;
+    final list = [
+      for (final e in picked) if (e.$1.id == first) e,
+      for (final e in picked) if (e.$1.id != first) e,
+    ];
+    if (list.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: SubText(widget.emptyText ?? '이 품목들은 도매 시세가 없어요.'),
+      );
+    }
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       SectionTitle(
         '시세 흐름 (참고)',

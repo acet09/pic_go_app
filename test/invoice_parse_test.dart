@@ -112,5 +112,38 @@ void main() {
       ]);
       expect(r.items.map((e) => e.name).toList(), ['완숙토마토']);
     });
+
+    // 12/12 에뮬레이터: 다온축산 명세서의 '생크림 1,000ml'을 '1,00Oml'(영어 O)로 읽어 품목 이름이 '생크림 1,00Oml', 단위 개로 등록됨
+    test('규격 숫자의 0을 영어 O로 읽어도 이름과 규격을 나눔', () {
+      Rect at(double l, double cy, double r) => Rect.fromLTRB(l, cy - 9, r, cy + 9);
+      final r = parseInvoiceLines([
+        ('품목 및 규격', at(80, 100, 170)),
+        ('단위', at(230, 100, 250)),
+        ('수량', at(280, 100, 310)),
+        ('단가', at(350, 100, 380)),
+        ('공급가액', at(415, 100, 475)),
+        ('생크림 1,00Oml', at(30, 140, 150)),
+        ('팩', at(238, 140, 250)),
+        ('2', at(292, 140, 300)),
+        ('7,000', at(350, 140, 380)),
+        ('14,000', at(440, 140, 480)),
+        ('소계', at(190, 300, 240)),
+      ]);
+      final cream = r.items.single;
+      expect(cream.name, '생크림');
+      expect(cream.spec, '1,000ml');
+      expect(cream.qty, 2);
+      expect(cream.baseUnit, (unit: 'ml', perPack: 1000.0));
+    });
+
+    test('0을 O로 읽은 규격 바로잡기: 숫자로 시작해 단위로 끝나는 부분만', () {
+      expect(fixOcrZero('생크림 1,00Oml'), '생크림 1,000ml');
+      expect(fixOcrZero('스파게티면 1O0g'), '스파게티면 100g');
+      expect(fixOcrZero('달걀 3O구'), '달걀 30구');
+      expect(fixOcrZero('Olive Oil 1L'), 'Olive Oil 1L'); // 이름 속 O는 그대로
+      expect(fixOcrZero('Coco 2O'), 'Coco 2O'); // 단위가 없으면 그대로
+      expect(specFromName('생크림 1,00Oml'), '1,000ml');
+      expect(baseUnitOf('팩', '1,00Oml'), (unit: 'ml', perPack: 1000.0));
+    });
   });
 }
