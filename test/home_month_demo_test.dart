@@ -70,14 +70,14 @@ void main() {
     expect(s.expectedDeliveries, isEmpty); // 12/12 밤: 입고는 1부에서 보여 줘서 2부엔 입고 예정 없음
     expect(s.dailySummary, isEmpty); // 12/13: 11월 2일 전 금액 요약은 없음
     // 홈 칩이 한 달 쓴 가게 숫자로
-    expect(find.text('입고 예정 0'), findsOneWidget);
+    expect(find.byKey(const ValueKey('home-chip-expected')), findsNothing); // 12/13: 0인 칩은 숨김
     expect(find.textContaining('오늘 입고'), findsNothing);
     expect(find.text('품절 임박 ${s.soonOutMenuCount}'), findsOneWidget);
     expect(find.byType(AccountScreen), findsNothing);
     await tester.pump(const Duration(seconds: 5)); // 토스트가 사라질 때까지
   });
 
-  testWidgets('한 번만 누르거나 파란 카드를 오래 누르면 아무 일 없음, 카드를 짧게 누르면 계정 화면', (tester) async {
+  testWidgets('한 번만 누르거나 파란 카드를 오래·짧게 눌러도 아무 일 없음 (12/13: 카드 눌러 계정 화면 가던 것 뺌)', (tester) async {
     final s = part1Store();
     await open(tester, s);
     await press(tester, times: 1);
@@ -92,11 +92,11 @@ void main() {
     expect(find.text('11월 2일부터 쓴 기록을 넣었어요'), findsNothing);
     expect(find.byType(AccountScreen), findsNothing);
 
-    // 카드를 짧게 누르면 지금처럼 계정 화면
+    // 카드를 짧게 눌러도 그대로 (회원정보 수정은 설정 › 개인정보 수정)
     await tester.tap(find.textContaining('요일').first);
     await tester.pumpAndSettle();
     expect(s.items.length, 5);
-    expect(find.byType(AccountScreen), findsOneWidget);
+    expect(find.byType(AccountScreen), findsNothing);
   });
 
   testWidgets('네모는 평소 투명, 손가락이 닿아 있거나 마우스가 올라가 있는 동안만 연한 회색', (tester) async {

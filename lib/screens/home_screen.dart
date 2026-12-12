@@ -6,7 +6,6 @@ import '../state/app_state.dart';
 import '../theme/app_colors.dart';
 import '../widgets/form_parts.dart' show toast;
 import '../widgets/hidden_tap.dart';
-import 'account_screen.dart' show AccountScreen;
 import 'home_store.dart';
 import 'restock_screen.dart';
 import 'setup_card.dart';
@@ -48,7 +47,7 @@ class HomeScreen extends StatelessWidget {
   Widget _scroll(AppState s, bool store) {
     return CustomScrollView(
       slivers: [
-        // 상단 매장 카드: 날짜 + 식당 이름. 누르면 회원정보 수정
+        // 상단 매장 카드: 날짜 + 식당 이름 + 확인할 것 칩 (12/13: 카드를 눌러도 이동 없음, 칩만 누름)
         const SliverPadding(
           padding: EdgeInsets.fromLTRB(20, 20, 20, 14),
           sliver: SliverToBoxAdapter(child: _StoreCard()),
@@ -67,7 +66,7 @@ class HomeScreen extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.only(bottom: 16),
               child: store
-                  ? const HomeStoreCard()
+                  ? HomeStoreCard(key: HomeStoreCard.globalKey)
                   : Align(
                       alignment: Alignment.topCenter,
                       child: s.storeLoading
@@ -82,7 +81,9 @@ class HomeScreen extends StatelessWidget {
   }
 }
 
-/// 홈 상단 매장 카드: 오늘 날짜 + 식당 이름 + 오늘 확인할 것(재고 부족·입고 예정·품절 임박, 초기 등록 전에는 진행 칩). 누르면 회원정보 수정
+/// 홈 상단 매장 카드: 오늘 날짜 + 식당 이름 + 오늘 확인할 것(재고 부족·입고 예정·품절 임박, 초기 등록 전에는 진행 칩)
+/// (12/13: 카드를 눌러 회원정보 수정으로 가던 것과 › 표시를 뺌 — 회원정보 수정은 설정 › 개인정보 수정.
+///  칩은 0이 아닐 때만 보이고, 누르면 재고 부족 → 재고 탭 부족 품목 / 입고 예정 → 입고 탭 / 품절 임박 → '우리 가게' 메뉴 탭)
 /// (12/12: 칩 3개를 뺐다가 같은 날 다시 닮)
 /// (12/11: 사장님 이름·프로필 사진을 빼고 식당 이름 중심으로 바꿈)
 class _StoreCard extends StatelessWidget {
@@ -97,14 +98,15 @@ class _StoreCard extends StatelessWidget {
     final now = DateTime.now();
     final date = '${now.month}월 ${now.day}일 ${_weekdays[now.weekday - 1]}요일';
 
-    // 오늘 확인할 것: 초기 등록 전에는 진행 칩만, 끝나면 재고 부족·입고 예정·품절 임박 (12/12 뺐다가 사장님 요청으로 다시 닮)
-    final chips = <(IconData, String)>[
+    // 오늘 확인할 것: 초기 등록 전에는 진행 칩만, 끝나면 재고 부족·입고 예정·품절 임박 중 0이 아닌 것만 (12/13)
+    final low = s.lowItems.length, expected = s.expectedDeliveries.length, soon = s.soonOutMenuCount;
+    final chips = <(String, IconData, String, VoidCallback?)>[
       if (!s.setupComplete)
-        (Icons.flag_rounded, '초기 등록 ${s.setupDoneCount}/${AppState.setupRequiredCount}')
+        ('setup', Icons.flag_rounded, '초기 등록 ${s.setupDoneCount}/${AppState.setupRequiredCount}', null)
       else ...[
-        (Icons.warning_amber_rounded, '재고 부족 ${s.lowItems.length}'),
-        (Icons.local_shipping_rounded, '입고 예정 ${s.expectedDeliveries.length}'),
-        (Icons.restaurant_menu_rounded, '품절 임박 ${s.soonOutMenuCount}'),
+        if (low > 0) ('low', Icons.warning_amber_rounded, '재고 부족 $low', s.openLowStock),
+        if (expected > 0) ('expected', Icons.local_shipping_rounded, '입고 예정 $expected', () => s.setTab(AppState.tabIntake)),
+        if (soon > 0) ('soon', Icons.restaurant_menu_rounded, '품절 임박 $soon', () => HomeStoreCard.globalKey.currentState?.showTab(1)),
       ],
     ];
 
@@ -116,9 +118,9 @@ class _StoreCard extends StatelessWidget {
           borderRadius: BorderRadius.circular(22),
           boxShadow: [BoxShadow(color: AppColors.blue.withValues(alpha: 0.25), blurRadius: 16, offset: const Offset(0, 6))],
         ),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(22),
-          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AccountScreen())),
+        // 12/13: 카드 자체는 눌러도 이동 없음 (회원정보 수정은 설정 › 개인정보 수정). 칩만 누름
+        child: SizedBox(
+          width: double.infinity,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(18, 16, 12, 16),
             child: Column(
@@ -141,7 +143,6 @@ class _StoreCard extends StatelessWidget {
                         style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w800, letterSpacing: -0.6, color: Colors.white),
                       ),
                     ),
-                    const Icon(Icons.chevron_right_rounded, color: Color(0xCCFFFFFF)),
                   ],
                 ),
                 if (chips.isNotEmpty) ...[
@@ -150,20 +151,29 @@ class _StoreCard extends StatelessWidget {
                     spacing: 6,
                     runSpacing: 6,
                     children: [
-                      for (final (icon, label) in chips)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                          decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(20)),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(icon, size: 14, color: Colors.white),
-                              const SizedBox(width: 4),
-                              Text(
-                                label,
-                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white),
+                      // 모양은 그대로, 누를 수 있게만 (12/13)
+                      for (final (id, icon, label, onTap) in chips)
+                        Material(
+                          key: ValueKey('home-chip-$id'),
+                          color: Colors.white.withValues(alpha: 0.18),
+                          shape: const StadiumBorder(),
+                          child: InkWell(
+                            customBorder: const StadiumBorder(),
+                            onTap: onTap,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(icon, size: 14, color: Colors.white),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    label,
+                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white),
+                                  ),
+                                ],
                               ),
-                            ],
+                            ),
                           ),
                         ),
                     ],

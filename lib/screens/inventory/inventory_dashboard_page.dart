@@ -1,9 +1,13 @@
 // 재고 관리 대시보드 화면
 // - 요약 카드 (전체 품목 / 부족 / 입고 금액 / 빠진 재고)
-// - 그래프 기간: 주간(월~일, 달력으로 주 선택) / 월간(1~12월)
-// - 요일별·월별 입고 금액 막대, 빠진 재고 누적 막대, 입고 vs 빠진 재고 꺾은선
+// - 기간: 당일 / 주간 / 월간 (12/13 개편, ‹ › 로 날·주·달 넘기기, 주간은 달력으로도 고름)
+//   · 금액 두 칸(입고 금액 · 빠진 재고)에 바로 앞 기간 같은 길이와 비교 (어제보다 · 지난주보다 · 11월 같은 기간보다)
+//   · 당일: 빠진 재고 구성(판매·폐기·파손·추가소모) · 많이 쓴 품목
+//   · 주간: 요일별 입고 금액 막대, 빠진 재고 누적 막대, 입고 vs 빠진 재고 꺾은선
+//   · 월간: 주차별 입고·빠진 재고 막대 · 일별 추이 꺾은선 · 많이 쓴 품목
+//   · 아래 입·출고 기록도 고른 기간 것만
 // - 현재 재고 (검색, 카테고리 필터, 남은 양 막대) — 통계 기록 화면에서는 끄고 재고 목록에서 StockItemCard로 사용
-// - 입·출고 기록 표 (전체 / 입고 / 출고)
+// - 입·출고 기록 표 (전체 / 입고 / 출고) — 6줄 높이 칸, 안에서 밀면 20줄씩 더 (12/13)
 //
 // 외부 패키지 없이 Flutter SDK만 사용합니다.
 // 실제 데이터는 InventoryDashboardPage의 items / history / dailyLoader 로 넘기면 됩니다.
@@ -68,11 +72,15 @@ class StockHistory {
     required this.amount,
     required this.left,
     required this.unitLabel,
+    this.won = 0,
   });
 
   final DateTime date;
   final FlowType type;
   final String name;
+
+  /// 금액 (만원, 매입 단가 × 수량). 모르면 0 — '많이 쓴 품목' 순서에 씀
+  final double won;
 
   /// 입고·출고 수량 (항상 양수)
   final double amount;
@@ -217,7 +225,7 @@ class _C {
 // 화면
 // ─────────────────────────────────────────────────────────────
 
-enum _Period { week, month }
+enum _Period { day, week, month }
 
 class InventoryDashboardPage extends StatefulWidget {
   const InventoryDashboardPage({
@@ -271,10 +279,28 @@ class _InventoryDashboardPageState extends State<InventoryDashboardPage> {
   late final DateTime _today;
   late DateTime _weekStart; // 선택한 주의 월요일
   late DateTime _calMonth; // 달력에 보이는 달 (1일)
-  _Period _period = _Period.week;
+  _Period _period = _Period.day; // 12/13: 당일이 처음 (시연 중 POS 주문이 바로 보이게)
+  late DateTime _day; // 당일: 고른 날
+  late DateTime _month; // 월간: 고른 달 (1일)
   String _category = '전체';
   FlowType? _historyFilter; // null = 전체
   String _query = '';
+
+  // 입·출고 기록: 6줄 높이 칸 · 끝 가까이 밀면 20줄씩 더 (6줄 이하면 칸 없이 그대로)
+  static const _histVisible = 6;
+  static const _histStep = 20;
+  int _histShown = _histStep;
+  late final _histScroll = ScrollController()..addListener(_moreHistory);
+
+  void _moreHistory() {
+    if (_histShown < _historyRows.length && _histScroll.position.extentAfter < 120) setState(() => _histShown += _histStep);
+  }
+
+  @override
+  void dispose() {
+    _histScroll.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -283,12 +309,45 @@ class _InventoryDashboardPageState extends State<InventoryDashboardPage> {
     _today = DateTime(t.year, t.month, t.day);
     _weekStart = _mondayOf(_today);
     _calMonth = DateTime(_today.year, _today.month);
+    _day = _today;
+    _month = DateTime(_today.year, _today.month);
   }
 
   // ── 데이터 헬퍼 ──────────────────────────────────────────
 
   List<StockItem> get _items => widget.items ?? InventorySampleData.items;
   List<StockHistory> get _history => widget.history ?? InventorySampleData.history;
+  List<StockHistory> get _historyRows =>
+      _history.where((h) => _inRange(h.date) && (_historyFilter == null || h.type == _historyFilter)).toList();
+
+  /// 고른 기간 (시작일, 끝날) — 당일: 그날 / 주간: 월~일 / 월간: 1일~말일
+  (DateTime, DateTime) get _range => switch (_period) {
+        _Period.day => (_day, _day),
+        _Period.week => (_weekStart, _addDays(_weekStart, 6)),
+        _Period.month => (_month, DateTime(_month.year, _month.month + 1, 0)),
+      };
+
+  bool _inRange(DateTime t) {
+    final (a, b) = _range;
+    final d = DateTime(t.year, t.month, t.day);
+    return !d.isBefore(a) && !d.isAfter(b);
+  }
+
+  /// 기록이 있는 첫날 (그 전으로는 ‹ 로 못 감). 기록이 없으면 오늘
+  DateTime get _firstDay {
+    var first = _today;
+    for (final h in _history) {
+      final d = DateTime(h.date.year, h.date.month, h.date.day);
+      if (d.isBefore(first)) first = d;
+    }
+    return first;
+  }
+
+  /// 기간을 바꾸면 입·출고 기록은 맨 위부터 20줄
+  void _resetHistory() {
+    _histShown = _histStep;
+    if (_histScroll.hasClients) _histScroll.jumpTo(0);
+  }
 
   DailyFlow? _daily(DateTime d) {
     if (d.isAfter(_today)) return null;
@@ -315,29 +374,79 @@ class _InventoryDashboardPageState extends State<InventoryDashboardPage> {
     return StockStatus.ok;
   }
 
-  /// 그래프용 데이터 (주간: 월~일 7칸, 월간: 1~12월 12칸)
-  _ChartData _chartData() {
-    if (_period == _Period.week) {
-      final days = List.generate(7, (i) => _addDays(_weekStart, i));
-      return _ChartData(
-        labels: _weekdays,
-        subs: days.map((d) => '${d.day}일').toList(),
-        values: days.map(_daily).toList(),
-        decimals: 1,
-      );
-    }
-    final year = _today.year;
-    final values = List<DailyFlow?>.filled(12, null);
-    for (var d = DateTime(year, 1, 1); !d.isAfter(_today) && d.year == year; d = _addDays(d, 1)) {
+  /// [from]~[to] 하루 금액 합 (오늘 뒤는 뺌). [orNull]이면 금액이 있는 날이 하루도 없을 때 null
+  DailyFlow? _sum(DateTime from, DateTime to, {bool orNull = false}) {
+    DailyFlow? s;
+    for (var d = from; !d.isAfter(to) && !d.isAfter(_today); d = _addDays(d, 1)) {
       final f = _daily(d);
-      if (f == null) continue;
-      values[d.month - 1] = (values[d.month - 1] ?? DailyFlow.zero) + f;
+      if (f != null) s = (s ?? DailyFlow.zero) + f;
     }
+    return s ?? (orNull ? null : DailyFlow.zero);
+  }
+
+  /// 지금 기간(오늘까지)과 바로 앞 기간 같은 길이 → (지금 합, 앞 합, 비교 말)
+  (DailyFlow, DailyFlow, String) _compare() {
+    final (from, end) = _range;
+    final to = end.isAfter(_today) ? _today : end;
+    final partial = to != end;
+    final span = (to.difference(from).inHours / 24).round();
+    final cur = _sum(from, to)!;
+    switch (_period) {
+      case _Period.day:
+        final p = _addDays(from, -1);
+        return (cur, _sum(p, p)!, _sameDay(from, _today) ? '어제보다' : '전날보다');
+      case _Period.week:
+        final p = _addDays(from, -7);
+        return (cur, _sum(p, _addDays(p, span))!, partial ? '지난주 같은 기간보다' : '지난주보다');
+      case _Period.month:
+        final p = DateTime(from.year, from.month - 1);
+        final pEnd = DateTime(p.year, p.month + 1, 0);
+        final pTo = _addDays(p, span).isAfter(pEnd) ? pEnd : _addDays(p, span);
+        return (cur, _sum(p, pTo)!, partial ? '${p.month}월 같은 기간보다' : '${p.month}월보다');
+    }
+  }
+
+  /// '어제보다 ▲6%' (앞 기간이 0이면 비교 못 함)
+  static String _vs(String label, double cur, double prev) {
+    if (prev <= 0) return cur <= 0 ? '' : '비교할 지난 기록 없음';
+    final p = ((cur - prev) / prev * 100).round();
+    return p == 0 ? '$label ±0%' : '$label ${p > 0 ? '▲' : '▼'}${p.abs()}%';
+  }
+
+  /// 주간 그래프: 월~일 7칸
+  _ChartData _weekChart() {
+    final days = List.generate(7, (i) => _addDays(_weekStart, i));
     return _ChartData(
-      labels: List.generate(12, (i) => '${i + 1}월'),
-      subs: List.generate(12, (i) => i + 1 == _today.month ? '진행중' : ''),
-      values: values,
-      decimals: 0,
+      labels: _weekdays,
+      subs: days.map((d) => '${d.day}일').toList(),
+      values: days.map(_daily).toList(),
+      decimals: 1,
+    );
+  }
+
+  /// 월간 주차별: 월요일 시작 주로 나눔 (1주 = 1일이 든 주, 달 밖 날짜는 뺌)
+  _ChartData _monthWeeksChart() {
+    final end = DateTime(_month.year, _month.month + 1, 0);
+    final labels = <String>[], subs = <String>[], values = <DailyFlow?>[];
+    var n = 1;
+    for (var st = _mondayOf(_month); !st.isAfter(end); st = _addDays(st, 7), n++) {
+      final a = st.isBefore(_month) ? _month : st;
+      final b = _addDays(st, 6).isAfter(end) ? end : _addDays(st, 6);
+      labels.add('$n주');
+      subs.add(a.day == b.day ? '${a.day}일' : '${a.day}~${b.day}일');
+      values.add(_sum(a, b, orNull: true));
+    }
+    return _ChartData(labels: labels, subs: subs, values: values, decimals: 1);
+  }
+
+  /// 월간 일별: 1일 ~ 말일 (눈금 글자는 1·8·15·22·29일만)
+  _ChartData _monthDaysChart() {
+    final last = DateTime(_month.year, _month.month + 1, 0).day;
+    return _ChartData(
+      labels: [for (var d = 1; d <= last; d++) (d - 1) % 7 == 0 ? '$d일' : ''],
+      subs: List.filled(last, ''),
+      values: [for (var d = 1; d <= last; d++) _daily(DateTime(_month.year, _month.month, d))],
+      decimals: 1,
     );
   }
 
@@ -345,11 +454,25 @@ class _InventoryDashboardPageState extends State<InventoryDashboardPage> {
 
   @override
   Widget build(BuildContext context) {
-    final chart = _chartData();
-    final isWeek = _period == _Period.week;
-    final inTotal = chart.values.fold<double>(0, (s, v) => s + (v?.inbound ?? 0));
-    final outTotal = chart.values.fold<double>(0, (s, v) => s + (v?.outbound ?? 0));
+    final (cur, prev, vsLabel) = _compare();
     final lowCount = _items.where((i) => _status(i) == StockStatus.low).length;
+    final week = _period == _Period.week ? _weekChart() : null;
+    final sections = <Widget>[
+      if (_period == _Period.day) ...[
+        _outMix(_daily(_day) ?? DailyFlow.zero),
+        _topItems(),
+      ],
+      if (week != null) ...[
+        _Card(title: '요일별 입고 금액', trailing: '단위 만원', child: _BarChart(data: week)),
+        _Card(title: '요일별 빠진 재고', trailing: '금액 기준 · 만원', child: _StackedBarChart(data: week)),
+        _Card(title: '입고 vs 빠진 재고 추이', trailing: '단위 만원', child: _LineChart(data: week)),
+      ],
+      if (_period == _Period.month) ...[
+        _Card(title: '주차별 입고 · 빠진 재고', trailing: '단위 만원', child: _GroupedBarChart(data: _monthWeeksChart())),
+        _Card(title: '일별 추이', trailing: '단위 만원', child: _LineChart(data: _monthDaysChart(), showValues: false)),
+        _topItems(),
+      ],
+    ];
 
     return Scaffold(
       backgroundColor: _C.bg,
@@ -359,34 +482,16 @@ class _InventoryDashboardPageState extends State<InventoryDashboardPage> {
           children: [
             _header(),
             const SizedBox(height: 16),
-            _kpis(
-              total: _items.length,
-              low: lowCount,
-              inLabel: isWeek ? '선택한 주 입고 금액' : '올해 입고 금액',
-              outLabel: isWeek ? '선택한 주 빠진 재고' : '올해 빠진 재고',
-              inTotal: isWeek ? inTotal.toStringAsFixed(1) : _num(inTotal.roundToDouble()),
-              outTotal: isWeek ? outTotal.toStringAsFixed(1) : _num(outTotal.roundToDouble()),
-            ),
+            // 기간과 상관없는 두 칸 (그대로)
+            _kpis(total: _items.length, low: lowCount),
             const SizedBox(height: 16),
-            _periodCard(isWeek),
-            const SizedBox(height: 16),
-            _Card(
-              title: isWeek ? '요일별 입고 금액' : '월별 입고 금액',
-              trailing: '단위 만원',
-              child: _BarChart(data: chart),
-            ),
-            const SizedBox(height: 16),
-            _Card(
-              title: isWeek ? '요일별 빠진 재고' : '월별 빠진 재고',
-              trailing: '금액 기준 · 만원',
-              child: _StackedBarChart(data: chart),
-            ),
-            const SizedBox(height: 16),
-            _Card(
-              title: '입고 vs 빠진 재고 추이',
-              trailing: '단위 만원',
-              child: _LineChart(data: chart),
-            ),
+            _periodCard(),
+            const SizedBox(height: 10),
+            _flowKpis(cur, prev, vsLabel),
+            for (final w in sections) ...[
+              const SizedBox(height: 16),
+              w,
+            ],
             if (widget.showStock) ...[
               const SizedBox(height: 16),
               _stockSection(),
@@ -407,6 +512,109 @@ class _InventoryDashboardPageState extends State<InventoryDashboardPage> {
           ],
         ),
       ),
+    );
+  }
+
+  // ── 당일·월간 칸 ────────────────────────────────────────
+
+  /// 빠진 재고 구성: 판매 사용 · 폐기 · 파손·추가소모 (그날 금액, 만원)
+  Widget _outMix(DailyFlow f) {
+    final parts = [(_C.green, '판매 사용 (POS)', f.sales), (_C.red, '폐기', f.waste), (_C.amber, '파손·추가소모', f.broken)];
+    return _Card(
+      title: '빠진 재고 구성',
+      trailing: '단위 만원',
+      child: f.outbound <= 0
+          ? const Text('이날은 빠진 재고가 없어요', style: TextStyle(fontSize: 13, color: _C.sub))
+          : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: SizedBox(
+                  height: 14,
+                  child: Row(children: [
+                    for (final (c, _, v) in parts)
+                      if (v > 0) Expanded(flex: math.max(1, (v * 100).round()), child: ColoredBox(color: c)),
+                  ]),
+                ),
+              ),
+              const SizedBox(height: 10),
+              for (final (c, t, v) in parts)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 3),
+                  child: Row(children: [
+                    Container(width: 10, height: 10, decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(3))),
+                    const SizedBox(width: 6),
+                    Expanded(child: Text(t, style: const TextStyle(fontSize: 13, color: _C.sub2))),
+                    Text(v.toStringAsFixed(1), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: _C.text)),
+                    SizedBox(
+                      width: 44,
+                      child: Text('${(v / f.outbound * 100).round()}%',
+                          textAlign: TextAlign.right, style: const TextStyle(fontSize: 12, color: _C.sub)),
+                    ),
+                  ]),
+                ),
+            ]),
+    );
+  }
+
+  /// 많이 쓴 품목: 고른 기간에 빠진(출고) 양을 품목별로 더해 금액 큰 순 5개
+  Widget _topItems() {
+    final sums = <String, (double, double, String)>{}; // 품목 → (양, 만원, 단위)
+    for (final h in _history) {
+      if (h.type != FlowType.outbound || !_inRange(h.date)) continue;
+      final o = sums[h.name];
+      sums[h.name] = ((o?.$1 ?? 0) + h.amount, (o?.$2 ?? 0) + h.won, h.unitLabel);
+    }
+    final top = (sums.entries.toList()
+          ..sort((a, b) {
+            final c = b.value.$2.compareTo(a.value.$2);
+            return c != 0 ? c : b.value.$1.compareTo(a.value.$1);
+          }))
+        .take(5)
+        .toList();
+    final max = top.isEmpty ? 0.0 : top.first.value.$2;
+    return _Card(
+      title: '많이 쓴 품목',
+      trailing: '금액순 · 만원',
+      child: top.isEmpty
+          ? Text(_period == _Period.day ? '이날은 빠진 재고가 없어요' : '이 기간에는 빠진 재고가 없어요',
+              style: const TextStyle(fontSize: 13, color: _C.sub))
+          : Column(children: [
+              for (final e in top)
+                Padding(
+                  key: ValueKey('top-${e.key}'),
+                  padding: const EdgeInsets.symmetric(vertical: 5),
+                  child: Row(children: [
+                    SizedBox(
+                      width: 84,
+                      child: Text(e.key,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: _C.text)),
+                    ),
+                    Expanded(
+                      child: Container(
+                        height: 8,
+                        alignment: Alignment.centerLeft,
+                        decoration: BoxDecoration(color: _C.track, borderRadius: BorderRadius.circular(4)),
+                        child: FractionallySizedBox(
+                          widthFactor: max <= 0 ? 0 : e.value.$2 / max,
+                          child: Container(decoration: BoxDecoration(color: _C.orange, borderRadius: BorderRadius.circular(4))),
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 84,
+                      child: Text('${_num(e.value.$1)}${e.value.$3}',
+                          textAlign: TextAlign.right, style: const TextStyle(fontSize: 12.5, color: _C.sub)),
+                    ),
+                    SizedBox(
+                      width: 46,
+                      child: Text(e.value.$2 > 0 ? e.value.$2.toStringAsFixed(1) : '-',
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: _C.orangeText)),
+                    ),
+                  ]),
+                ),
+            ]),
     );
   }
 
@@ -453,87 +661,118 @@ class _InventoryDashboardPageState extends State<InventoryDashboardPage> {
     ]);
   }
 
-  Widget _kpis({
-    required int total,
-    required int low,
-    required String inLabel,
-    required String outLabel,
-    required String inTotal,
-    required String outTotal,
-  }) {
-    Widget tile(String label, String value, String unit, Color bg, Color labelColor, Color valueColor) {
-      return Expanded(
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(16)),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(label, style: TextStyle(fontSize: 13, color: labelColor)),
-              const SizedBox(height: 4),
-              Text.rich(TextSpan(children: [
-                TextSpan(text: value, style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: valueColor)),
-                TextSpan(text: ' $unit', style: TextStyle(fontSize: 15, color: labelColor)),
-              ])),
+  static Widget _tile(String label, String value, String unit, Color bg, Color labelColor, Color valueColor, [String note = '']) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(16)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: TextStyle(fontSize: 13, color: labelColor)),
+            const SizedBox(height: 4),
+            Text.rich(TextSpan(children: [
+              TextSpan(text: value, style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: valueColor)),
+              TextSpan(text: ' $unit', style: TextStyle(fontSize: 15, color: labelColor)),
+            ])),
+            if (note.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text(note, style: const TextStyle(fontSize: 12, color: _C.sub)),
             ],
-          ),
+          ],
         ),
-      );
-    }
-
-    return Column(
-      children: [
-        Row(children: [
-          tile('전체 품목', '$total', '개', _C.card, _C.sub, _C.text),
-          const SizedBox(width: 10),
-          tile('부족 · 주문 필요', '$low', '개', _C.redBg, _C.redDeep, _C.redText),
-        ]),
-        const SizedBox(height: 10),
-        Row(children: [
-          tile(inLabel, inTotal, '만원', _C.card, _C.sub, _C.blueText),
-          const SizedBox(width: 10),
-          tile(outLabel, outTotal, '만원', _C.card, _C.sub, _C.orangeText),
-        ]),
-      ],
+      ),
     );
   }
 
-  // ── 기간 선택 + 달력 ─────────────────────────────────────
+  /// 기간과 상관없는 두 칸: 전체 품목 · 부족
+  Widget _kpis({required int total, required int low}) {
+    return Row(children: [
+      _tile('전체 품목', '$total', '개', _C.card, _C.sub, _C.text),
+      const SizedBox(width: 10),
+      _tile('부족 · 주문 필요', '$low', '개', _C.redBg, _C.redDeep, _C.redText),
+    ]);
+  }
 
-  Widget _periodCard(bool isWeek) {
-    final we = _addDays(_weekStart, 6);
-    final range = isWeek
-        ? '${_weekStart.month}월 ${_weekStart.day}일(월) ~ ${we.month}월 ${we.day}일(일)'
-        : '${_today.year}년 1월 ~ 12월';
+  /// 고른 기간의 두 칸: 입고 금액 · 빠진 재고 (바로 앞 기간과 비교)
+  Widget _flowKpis(DailyFlow cur, DailyFlow prev, String vsLabel) {
+    return Row(children: [
+      _tile('입고 금액', cur.inbound.toStringAsFixed(1), '만원', _C.card, _C.sub, _C.blueText, _vs(vsLabel, cur.inbound, prev.inbound)),
+      const SizedBox(width: 10),
+      _tile('빠진 재고', cur.outbound.toStringAsFixed(1), '만원', _C.card, _C.sub, _C.orangeText,
+          _vs(vsLabel, cur.outbound, prev.outbound)),
+    ]);
+  }
+
+  // ── 기간 선택 (당일 / 주간 / 월간) + ‹ › + 주간 달력 ──────
+
+  void _move(int dir) {
+    setState(() {
+      switch (_period) {
+        case _Period.day:
+          _day = _addDays(_day, dir);
+        case _Period.week:
+          _weekStart = _addDays(_weekStart, 7 * dir);
+          _calMonth = DateTime(_weekStart.year, _weekStart.month);
+        case _Period.month:
+          _month = DateTime(_month.year, _month.month + dir);
+      }
+      _resetHistory();
+    });
+  }
+
+  Widget _periodCard() {
+    final (from, to) = _range;
+    String md(DateTime d) => '${d.month}월 ${d.day}일';
+    final label = switch (_period) {
+      _Period.day => '${md(_day)} (${_weekdays[_day.weekday - 1]})${_sameDay(_day, _today) ? ' · 오늘' : ''}',
+      _Period.week => from.month == to.month ? '${md(from)} ~ ${to.day}일' : '${md(from)} ~ ${md(to)}',
+      _Period.month => '${_month.year}년 ${_month.month}월',
+    };
+    final canPrev = from.isAfter(_firstDay);
+    final canNext = to.isBefore(_today);
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
       decoration: BoxDecoration(color: _C.card, borderRadius: BorderRadius.circular(16)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          _Segmented<_Period>(
+            value: _period,
+            options: const {_Period.day: '당일', _Period.week: '주간', _Period.month: '월간'},
+            onChanged: (p) => setState(() {
+              _period = p;
+              _resetHistory();
+            }),
+          ),
+          const SizedBox(height: 4),
           Row(
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('그래프 기간', style: TextStyle(fontSize: 12, color: _C.sub)),
-                    const SizedBox(height: 2),
-                    Text(range, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: _C.text)),
-                  ],
-                ),
+              IconButton(
+                key: const ValueKey('period-prev'),
+                tooltip: '이전',
+                onPressed: canPrev ? () => _move(-1) : null,
+                icon: const Icon(Icons.chevron_left),
+                color: _C.text,
               ),
-              _Segmented<_Period>(
-                width: 144,
-                value: _period,
-                options: const {_Period.week: '주간', _Period.month: '월간'},
-                onChanged: (p) => setState(() => _period = p),
+              Expanded(
+                child: Text(label,
+                    key: const ValueKey('period-label'),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: _C.text)),
+              ),
+              IconButton(
+                key: const ValueKey('period-next'),
+                tooltip: '다음',
+                onPressed: canNext ? () => _move(1) : null,
+                icon: const Icon(Icons.chevron_right),
+                color: _C.text,
               ),
             ],
           ),
-          if (isWeek) ...[
-            const SizedBox(height: 10),
+          if (_period == _Period.week) ...[
+            const SizedBox(height: 4),
             const Divider(height: 1, color: _C.lineSoft),
             const SizedBox(height: 6),
             _calendar(),
@@ -637,7 +876,12 @@ class _InventoryDashboardPageState extends State<InventoryDashboardPage> {
         ),
         child: InkWell(
           borderRadius: BorderRadius.circular(10),
-          onTap: open ? () => setState(() => _weekStart = st) : null,
+          onTap: open
+              ? () => setState(() {
+                    _weekStart = st;
+                    _resetHistory();
+                  })
+              : null,
           child: SizedBox(
             height: 40,
             child: Padding(
@@ -730,9 +974,9 @@ class _InventoryDashboardPageState extends State<InventoryDashboardPage> {
   // ── 입·출고 기록 ────────────────────────────────────────
 
   Widget _historySection() {
-    final rows = _history.where((h) => _historyFilter == null || h.type == _historyFilter).toList();
+    final rows = _historyRows;
+    final boxed = rows.length > _histVisible;
     const head = TextStyle(fontSize: 12, color: _C.sub);
-    String md(DateTime d) => '${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -740,17 +984,24 @@ class _InventoryDashboardPageState extends State<InventoryDashboardPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Text('입·출고 기록', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: _C.text)),
+          Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
+            const Expanded(child: Text('입·출고 기록', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: _C.text))),
+            Text('${switch (_period) { _Period.day => '이날', _Period.week => '이 주', _Period.month => '이 달' }} ${_num(rows.length.toDouble())}건',
+                style: const TextStyle(fontSize: 12.5, color: _C.sub)),
+          ]),
           const SizedBox(height: 12),
           _Segmented<FlowType?>(
             value: _historyFilter,
             options: const {null: '전체', FlowType.inbound: '입고', FlowType.outbound: '출고'},
-            onChanged: (v) => setState(() => _historyFilter = v),
+            onChanged: (v) => setState(() {
+              _historyFilter = v;
+              _resetHistory(); // 탭을 바꾸면 맨 위부터
+            }),
           ),
           const SizedBox(height: 12),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 4),
-            child: Row(children: [
+          Padding(
+            padding: EdgeInsets.only(left: 4, right: boxed ? 14 : 4), // 칸 안 줄은 오른쪽에 스크롤 막대 자리 10
+            child: const Row(children: [
               SizedBox(width: 52, child: Text('날짜', style: head)),
               Expanded(child: Text('품목', style: head)),
               SizedBox(width: 76, child: Text('수량', textAlign: TextAlign.right, style: head)),
@@ -758,47 +1009,90 @@ class _InventoryDashboardPageState extends State<InventoryDashboardPage> {
             ]),
           ),
           const SizedBox(height: 4),
-          for (final h in rows)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
-              decoration: const BoxDecoration(border: Border(top: BorderSide(color: _C.lineSoft))),
-              child: Row(children: [
-                SizedBox(width: 52, child: Text(md(h.date), style: const TextStyle(fontSize: 13, color: _C.sub))),
-                Expanded(
-                  child: Row(children: [
-                    _Tag(
-                      label: h.type == FlowType.inbound ? '입고' : '출고',
-                      color: h.type == FlowType.inbound ? _C.blueText : _C.orangeText,
-                      bg: h.type == FlowType.inbound ? _C.blueSoft : _C.orangeSoft,
-                    ),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(h.name,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: _C.text)),
-                    ),
-                  ]),
-                ),
-                SizedBox(
-                  width: 76,
-                  child: Text(
-                    '${h.type == FlowType.inbound ? '+' : '−'}${_num(h.amount)}${h.unitLabel}',
-                    textAlign: TextAlign.right,
-                    style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: h.type == FlowType.inbound ? _C.blueText : _C.orangeText),
-                  ),
-                ),
-                SizedBox(
-                  width: 64,
-                  child: Text('${_num(h.left)}${h.unitLabel}',
-                      textAlign: TextAlign.right, style: const TextStyle(fontSize: 14, color: _C.sub2)),
-                ),
-              ]),
-            ),
+          if (boxed) _histBox(rows) else for (final h in rows) InOutRow(h),
         ],
       ),
+    );
+  }
+
+  /// 6줄 높이 칸: 보이지 않는 첫 6줄로 높이를 정하고, 그 위에 스크롤 목록 (줄 높이가 글꼴마다 달라도 딱 6줄)
+  Widget _histBox(List<StockHistory> rows) {
+    final n = math.min(_histShown, rows.length);
+    return Container(
+      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: _C.lineSoft))),
+      child: Stack(children: [
+        IgnorePointer(
+          child: ExcludeSemantics(
+            child: Opacity(
+              opacity: 0,
+              child: Padding(
+                padding: const EdgeInsets.only(right: 10),
+                child: Column(children: [for (final h in rows.take(_histVisible)) InOutRow(h)]),
+              ),
+            ),
+          ),
+        ),
+        Positioned.fill(
+          child: Scrollbar(
+            controller: _histScroll,
+            thumbVisibility: true,
+            child: ListView.builder(
+              key: const ValueKey('inout-history-list'),
+              controller: _histScroll,
+              padding: const EdgeInsets.only(right: 10),
+              itemCount: n,
+              itemBuilder: (_, i) => InOutRow(rows[i]),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// 입·출고 기록 한 줄: 날짜 · [입고/출고] 품목 · 수량 · 잔량
+class InOutRow extends StatelessWidget {
+  const InOutRow(this.h, {super.key});
+  final StockHistory h;
+
+  @override
+  Widget build(BuildContext context) {
+    String md(DateTime d) => '${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    final inbound = h.type == FlowType.inbound;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+      decoration: const BoxDecoration(border: Border(top: BorderSide(color: _C.lineSoft))),
+      child: Row(children: [
+        SizedBox(width: 52, child: Text(md(h.date), style: const TextStyle(fontSize: 13, color: _C.sub))),
+        Expanded(
+          child: Row(children: [
+            _Tag(
+              label: inbound ? '입고' : '출고',
+              color: inbound ? _C.blueText : _C.orangeText,
+              bg: inbound ? _C.blueSoft : _C.orangeSoft,
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(h.name,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: _C.text)),
+            ),
+          ]),
+        ),
+        SizedBox(
+          width: 76,
+          child: Text(
+            '${inbound ? '+' : '−'}${_InventoryDashboardPageState._num(h.amount)}${h.unitLabel}',
+            textAlign: TextAlign.right,
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: inbound ? _C.blueText : _C.orangeText),
+          ),
+        ),
+        SizedBox(
+          width: 64,
+          child: Text('${_InventoryDashboardPageState._num(h.left)}${h.unitLabel}',
+              textAlign: TextAlign.right, style: const TextStyle(fontSize: 14, color: _C.sub2)),
+        ),
+      ]),
     );
   }
 }
@@ -842,11 +1136,20 @@ class _AxisLabels extends StatelessWidget {
       child: Row(children: [
         for (var i = 0; i < data.length; i++)
           Expanded(
-            child: Text(
-              data.subs[i].isEmpty ? data.labels[i] : '${data.labels[i]}\n${data.subs[i]}',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: data.dense ? 11 : 12, color: _C.sub, height: 1.3),
-            ),
+            child: data.length > 12
+                ? SizedBox(
+                    height: 16,
+                    child: OverflowBox(
+                      maxWidth: 48,
+                      child: Text(data.labels[i],
+                          softWrap: false, textAlign: TextAlign.center, style: const TextStyle(fontSize: 11, color: _C.sub)),
+                    ),
+                  )
+                : Text(
+                    data.subs[i].isEmpty ? data.labels[i] : '${data.labels[i]}\n${data.subs[i]}',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: data.dense ? 11 : 12, color: _C.sub, height: 1.3),
+                  ),
           ),
       ]),
     );
@@ -967,9 +1270,69 @@ class _StackedBarChart extends StatelessWidget {
   }
 }
 
-class _LineChart extends StatelessWidget {
-  const _LineChart({required this.data});
+/// 주차별 입고(파랑) · 빠진 재고(주황) 막대를 나란히 (월간)
+class _GroupedBarChart extends StatelessWidget {
+  const _GroupedBarChart({required this.data});
   final _ChartData data;
+
+  @override
+  Widget build(BuildContext context) {
+    final max = math.max(data.maxOf((v) => v.inbound), data.maxOf((v) => v.outbound));
+    double h(double x) => (max == 0 || x == 0) ? 2 : x / max * _plotHeight;
+
+    Widget bar(double? v, Color c, Color text) => Column(mainAxisAlignment: MainAxisAlignment.end, children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(v == null ? '-' : data.fmt(v),
+                style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: v == null ? _C.muted : text)),
+          ),
+          const SizedBox(height: 4),
+          if (v != null)
+            Container(
+              width: 14,
+              height: h(v),
+              decoration: BoxDecoration(color: c, borderRadius: const BorderRadius.vertical(top: Radius.circular(5))),
+            ),
+        ]);
+
+    Widget legend(Color c, String t) => Row(mainAxisSize: MainAxisSize.min, children: [
+          Container(width: 10, height: 10, decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(3))),
+          const SizedBox(width: 5),
+          Text(t, style: const TextStyle(fontSize: 12, color: _C.sub2)),
+        ]);
+
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Container(
+        height: 150,
+        decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: _C.line))),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            for (final v in data.values)
+              Expanded(
+                child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  Expanded(child: bar(v?.inbound, _C.blue, _C.blueText)),
+                  const SizedBox(width: 2),
+                  Expanded(child: bar(v?.outbound, _C.orangeLine, _C.orangeText)),
+                ]),
+              ),
+          ],
+        ),
+      ),
+      _AxisLabels(data: data),
+      const SizedBox(height: 12),
+      Wrap(spacing: 14, runSpacing: 6, children: [
+        legend(_C.blue, '입고 금액'),
+        legend(_C.orangeLine, '빠진 재고'),
+      ]),
+    ]);
+  }
+}
+
+class _LineChart extends StatelessWidget {
+  const _LineChart({required this.data, this.showValues = true});
+  final _ChartData data;
+  final bool showValues; // 점 위 숫자 (일별 31칸은 끔)
 
   @override
   Widget build(BuildContext context) {
@@ -990,7 +1353,7 @@ class _LineChart extends StatelessWidget {
         decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: _C.line))),
         child: CustomPaint(
           size: Size.infinite,
-          painter: _LinePainter(data),
+          painter: _LinePainter(data, showValues),
         ),
       ),
       _AxisLabels(data: data),
@@ -999,8 +1362,9 @@ class _LineChart extends StatelessWidget {
 }
 
 class _LinePainter extends CustomPainter {
-  _LinePainter(this.data);
+  _LinePainter(this.data, [this.showValues = true]);
   final _ChartData data;
+  final bool showValues;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1059,8 +1423,10 @@ class _LinePainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2.5;
       pts.forEach((i, p) {
-        canvas.drawCircle(p, 4, fill);
-        canvas.drawCircle(p, 4, ring);
+        final r = data.length > 12 ? 2.5 : 4.0;
+        canvas.drawCircle(p, r, fill);
+        canvas.drawCircle(p, r, ring);
+        if (!showValues) return;
         final tp = TextPainter(
           text: TextSpan(
             text: data.fmt(pick(data.values[i]!)),
@@ -1081,7 +1447,7 @@ class _LinePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _LinePainter old) => old.data != data;
+  bool shouldRepaint(covariant _LinePainter old) => old.data != data || old.showValues != showValues;
 }
 
 // ─────────────────────────────────────────────────────────────

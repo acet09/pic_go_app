@@ -21,12 +21,18 @@ import 'usage_screen.dart';
 class HomeStoreCard extends StatefulWidget {
   const HomeStoreCard({super.key});
 
+  /// 홈 매장 카드 '품절 임박' 칩 → 이 카드를 메뉴 탭으로 (12/13, 메뉴별 'n개 가능'이 보이는 곳)
+  static final globalKey = GlobalKey<HomeStoreCardState>();
+
   @override
-  State<HomeStoreCard> createState() => _HomeStoreCardState();
+  State<HomeStoreCard> createState() => HomeStoreCardState();
 }
 
-class _HomeStoreCardState extends State<HomeStoreCard> {
+class HomeStoreCardState extends State<HomeStoreCard> {
   int _tab = 0; // 0 품목, 1 메뉴, 2 거래처
+
+  /// 탭 고르기 (홈 매장 카드 칩에서 부름)
+  void showTab(int tab) => setState(() => _tab = tab);
 
   @override
   Widget build(BuildContext context) {

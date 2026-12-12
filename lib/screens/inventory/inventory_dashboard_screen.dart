@@ -41,7 +41,8 @@ class InventoryDashboardScreen extends StatelessWidget {
       extraSections: extraSections,
       onBack: showBack ? () => Navigator.pop(context) : null,
       history: [
-        for (final h in s.history.where((h) => h.delta != 0).take(60))
+        // 12/13: 60건 제한 없앰 — 대시보드 표가 6줄 칸 안에서 20줄씩 나눠 그림 (11월 2일 기록까지)
+        for (final h in s.history.where((h) => h.delta != 0))
           if (s.itemById(h.itemId) case final x?)
             StockHistory(
               date: h.time,
@@ -50,6 +51,7 @@ class InventoryDashboardScreen extends StatelessWidget {
               amount: h.delta.abs(),
               left: h.after,
               unitLabel: x.unit,
+              won: h.delta.abs() * (x.unitCost ?? 0) / 10000, // 많이 쓴 품목 순서용 (12/13)
             ),
       ],
       // 기록이 시작된 날부터는 0도 표시, 그 전은 '-'
