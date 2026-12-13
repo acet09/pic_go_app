@@ -16,7 +16,14 @@ void main() {
     expect(GeminiRest.isQuota(QuotaExceeded('You exceeded your current quota, please check your plan.')), isTrue);
     expect(GeminiRest.isQuota(GeminiRestException(429, 'RESOURCE_EXHAUSTED', 'Resource has been exhausted')), isTrue);
     expect(GeminiRest.isQuota(Exception('HTTP 429 Too Many Requests')), isTrue);
+    // 12/13: Firebase가 선불 크레딧 소진을 429 표시 없이 문장만 넘김 → 이것도 팀원 키로
+    expect(GeminiRest.isQuota(ServerException('Your prepayment credits are depleted. Please go to AI Studio at https://ai.studio/projects to manage your project and billing.')), isTrue);
+    expect(LlmService.shouldUseFallback(ServerException('Your prepayment credits are depleted.'), hasKey: true), isTrue);
     expect(GeminiRest.isQuota(TimeoutException('느림')), isFalse);
+    // 크레딧 소진은 '오후 5시' 안내가 아니라 결제 확인 안내 (12/13)
+    expect(LlmService.why(GeminiRestException(402, 'RESOURCE_EXHAUSTED', 'Your prepayment credits are depleted.')), contains('선불 크레딧'));
+    expect(LlmService.why(ServerException('Your prepayment credits are depleted.')), contains('선불 크레딧'));
+    expect(LlmService.why(GeminiRestException(429, 'RESOURCE_EXHAUSTED', 'Resource has been exhausted')), contains('오후 5시'));
     expect(GeminiRest.isQuota(GeminiRestException(404, 'NOT_FOUND', 'models/gemini-9 is not found')), isFalse);
     expect(GeminiRest.isQuota(const SocketException('Failed host lookup')), isFalse);
   });

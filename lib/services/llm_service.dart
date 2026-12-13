@@ -155,13 +155,21 @@ class LlmService extends ChangeNotifier {
   static bool _looksOffline(Object e) =>
       RegExp(r'SocketException|Failed host lookup|network|UNAVAILABLE', caseSensitive: false).hasMatch('$e');
 
-  static String _why(Object? e) {
+  /// 선불 크레딧 소진 (12/13): "Your prepayment credits are depleted"
+  static final _creditsGone = RegExp(r'prepayment|credits? (are |is )?depleted', caseSensitive: false);
+
+  static String _why(Object? e) => why(e);
+
+  /// 화면에 보여 줄 AI 오류 안내 (테스트용으로 열어 둠)
+  @visibleForTesting
+  static String why(Object? e) {
     final t = '$e';
     if (e == null) return 'AI 모델을 찾지 못했어요. [다시 연결]을 눌러 주세요.';
     if (e is TimeoutException) return 'AI가 제때 답하지 않았어요. 잠시 후 [다시 연결]을 눌러 주세요.';
     if (_looksOffline(e)) return '인터넷에 연결되지 않아 AI를 쓸 수 없어요. 연결 후 [다시 연결]을 눌러 주세요.';
     if (e is GeminiRestException) {
-      // 팀원 키 경로 (12/13)
+      // 팀원 키 경로 (12/13). 선불 크레딧 소진은 결제 문제라 오후 5시가 지나도 풀리지 않음
+      if (_creditsGone.hasMatch(t)) return '팀원 키도 제미나이 선불 크레딧이 바닥났어요. AI Studio(ai.studio/projects)에서 결제를 확인해 주세요.';
       if (GeminiRest.isQuota(e)) return '팀원 키의 오늘 AI 사용량도 다 썼어요. 한국 시간 오후 5시가 지나면 다시 쓸 수 있어요.';
       if (e.code == 400 || e.code == 401 || e.code == 403) return '팀원 제미나이 키로 연결하지 못했어요. gemini_key.json에 넣은 키를 확인해 주세요. (${e.code})';
     }
@@ -170,6 +178,9 @@ class LlmService extends ChangeNotifier {
     }
     if (RegExp(r'API.*(not been used|disabled|not enabled)|PERMISSION_DENIED|403|firebasevertexai|AI Logic', caseSensitive: false).hasMatch(t)) {
       return 'Firebase 콘솔 → AI Logic에서 Gemini Developer API를 켜야 해요.';
+    }
+    if (_creditsGone.hasMatch(t)) {
+      return 'Firebase 프로젝트의 제미나이 선불 크레딧이 바닥났어요. AI Studio(ai.studio/projects)에서 결제를 확인해 주세요.';
     }
     if (RegExp(r'quota|429|RESOURCE_EXHAUSTED', caseSensitive: false).hasMatch(t)) return '오늘 쓸 수 있는 AI 사용량을 다 썼어요. 잠시 후 다시 시도해 주세요.';
     // 그 밖의 오류는 원인을 찾을 수 있게 원문 앞부분을 함께 보여 줌
@@ -195,7 +206,7 @@ $facts
 [질문]
 $question''', maxChars: 500);
 
-  /// 손글씨·흐린 명세표: 글자 인식(OCR)으로 읽은 글자를 "품목명 | 규격 | 단위 | 수량 | 단가" 줄로 정리.
+  /// 손글씨·흐린 명세표: 글자 인식(OCR)으로 읽은 글자를 "품목명 | 규격 | 단위 | 수량 | 단가 | 금액" 줄로 정리.
   /// 사진을 직접 보내지 않고, 휴대폰이 읽은 글자만 보낸다. 실패하면 null
   /// [fast] 손글씨 명세표처럼 빨리 끝내야 할 때: 사진 읽기와 같은 빠른 모델([photoModels])로
   Future<String?> structureInvoice(String ocrText, {Duration timeout = const Duration(seconds: 40), bool fast = false}) {
@@ -203,11 +214,12 @@ $question''', maxChars: 500);
     final prompt = '''
 아래는 거래명세표(납품서) 사진에서 글자 인식으로 읽은 글자야. 손글씨라서 순서가 섞이거나 틀린 글자가 있을 수 있어.
 품목 줄만 골라서 한 줄에 하나씩 다음 형식으로만 써. 설명은 쓰지 마.
-품목명 | 규격 | 단위 | 수량 | 단가
+품목명 | 규격 | 단위 | 수량 | 단가 | 금액
 규칙:
 1. 글자에 없는 품목이나 숫자는 지어내지 마. 모르는 칸은 - 로 써.
 2. 수량은 정수만. 합계·공급가액·세액·사업자 정보 줄은 빼.
-3. 덤·서비스로 적힌 품목은 단가를 0으로 써.
+3. 단가와 금액은 적힌 숫자 그대로 써. 계산해서 채우지 마.
+4. 덤·서비스로 적힌 품목은 단가와 금액을 0으로 써.
 
 [인식한 글자]
 $text''';
@@ -217,15 +229,16 @@ $text''';
   }
 
   /// 손글씨 명세표 (12/12): 휴대폰 글자 인식이 품목·수량을 못 읽었을 때 사진을 Gemini가 직접 읽음.
-  /// 첫 줄 "거래처 | 상호 | 전화 | 날짜", 그 아래 "품목명 | 규격 | 단위 | 수량 | 단가" (→ [parseAiInvoiceHeader]·[parseAiInvoiceLines]).
+  /// 첫 줄 "거래처 | 상호 | 전화 | 날짜", 그 아래 "품목명 | 규격 | 단위 | 수량 | 단가 | 금액" (→ [parseAiInvoiceHeader]·[parseAiInvoiceLines]).
+  /// [orders] 최근 발주 내용 (12/13, 흐린 글씨를 읽을 때만 참고)
   /// 빠른 모델([photoModels])로 · [timeout] 넘기면 null
   /// [knownNames] 이 가게 품목명: 흘려 쓴 글씨("오아오")를 가장 비슷한 등록 품목("토마토")으로 맞추게 함.
   /// [storeName] 우리 가게 이름 (받는 쪽이라 품목·거래처가 아님)
   Future<String?> readInvoicePhoto(Uint8List bytes, String mimeType,
-          {List<String> knownNames = const [], String storeName = '', Duration timeout = const Duration(seconds: 8)}) =>
+          {List<String> knownNames = const [], String storeName = '', List<String> orders = const [], Duration timeout = const Duration(seconds: 8)}) =>
       _generateFast(
         [
-          TextPart(invoicePhotoPromptFor(knownNames, storeName, today: DateTime.now())),
+          TextPart(invoicePhotoPromptFor(knownNames, storeName, today: DateTime.now(), orders: orders)),
           InlineDataPart(mimeType, bytes),
         ],
         maxChars: 2000,
@@ -264,16 +277,18 @@ $text''';
 이 사진은 식당이 받은 거래명세표(납품서·영수증·메모)야. 인쇄된 글자와 손글씨가 섞여 있을 수 있어.
 아래 형식으로만 써. 설명이나 마크다운은 쓰지 마.
 첫 줄은 맨 앞에 "거래처"라는 글자를 그대로 쓰고: 거래처 | 공급자 상호 | 공급자 전화번호 | 날짜(YYYY-MM-DD)
-그다음 품목마다 한 줄: 품목명 | 규격 | 단위 | 수량 | 단가
+그다음 품목마다 한 줄: 품목명 | 규격 | 단위 | 수량 | 단가 | 금액
 규칙:
 1. 사진에 없는 품목이나 숫자는 지어내지 마. 못 읽은 칸은 - 로 써.
 2. 수량은 정수만. "3박스" "x2"처럼 붙어 있으면 숫자는 수량, 글자는 단위로 나눠 써. 합계·공급가액·세액·사업자 정보 줄은 품목에 넣지 마.
-3. 단가는 1개 값이야. 금액(수량×단가)만 적혀 있으면 금액÷수량을 단가로 써.
-4. 덤·서비스로 적힌 품목은 품목명만 쓰고 단가를 0으로 써.
+3. 단가는 1개 값, 금액은 그 줄의 합(수량×단가)이야. 둘 다 사진에 적힌 숫자 그대로 쓰고, 안 적힌 칸은 - 로 써. 계산해서 채우지 마.
+4. 덤·서비스로 적힌 품목은 품목명만 쓰고 단가와 금액을 0으로 써.
 5. 줄을 그어 지운 품목은 빼.''';
 
   /// 사진 읽기 프롬프트 + 오늘 날짜 · 이 가게 품목명 · 가게 이름 힌트 (품목명은 2,000자까지)
-  static String invoicePhotoPromptFor(List<String> knownNames, String storeName, {DateTime? today}) {
+  /// 12/13: [orders] 최근 발주 내용 ("한빛식자재: 완숙토마토 50개, 양파 15kg", 800자까지). 흐린 글씨일 때만 참고하고
+  /// 분명히 적힌 값은 그대로 쓰게 함 (덜 오거나 더 온 것을 검수에서 찾아야 해서)
+  static String invoicePhotoPromptFor(List<String> knownNames, String storeName, {DateTime? today, List<String> orders = const []}) {
     final b = StringBuffer(invoicePhotoPrompt);
     if (today != null) {
       final d = '${today.year}-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}';
@@ -297,6 +312,21 @@ ${names.join(', ')}''');
       b.write('''
 
 참고: "${storeName.trim()}"은 물건을 받는 우리 가게 이름이야. 품목이나 거래처로 쓰지 마.''');
+    }
+    final order = <String>[];
+    var olen = 0;
+    for (final o in orders) {
+      final t = o.trim();
+      if (t.isEmpty || olen + t.length > 800) continue;
+      order.add('- $t');
+      olen += t.length + 3;
+    }
+    if (order.isNotEmpty) {
+      b.write('''
+
+[최근 발주 내용] 이 명세서는 아래 발주 중 하나의 납품서일 수 있어.
+${order.join('\n')}
+흘려 써서 품목명이나 숫자가 애매할 때만 참고해. 사진에 분명하게 적힌 값은 발주와 달라도 적힌 대로 써. 발주에만 있고 사진에 없는 품목은 쓰지 마.''');
     }
     return b.toString();
   }

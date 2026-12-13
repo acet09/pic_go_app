@@ -1,3 +1,4 @@
+import 'dart:math' show log;
 import 'dart:ui' show Rect;
 
 import 'package:flutter/foundation.dart' show debugPrint, kDebugMode, visibleForTesting;
@@ -94,7 +95,8 @@ class InvoiceOcrResult {
       );
 }
 
-/// AI(Gemini)가 돌려준 "품목명 | 규격 | 단위 | 수량 | 단가" 줄들을 품목으로 (손글씨 명세표용)
+/// AI(Gemini)가 돌려준 "품목명 | 규격 | 단위 | 수량 | 단가 | 금액" 줄들을 품목으로 (손글씨 명세표용)
+/// 12/13: 금액 칸(6번째)도 읽음 (없으면 null) · 합계·공급가액 같은 줄은 품목이 아님
 List<OcrItem> parseAiInvoiceLines(String text) {
   final out = <OcrItem>[];
   var first = true;
@@ -106,7 +108,7 @@ List<OcrItem> parseAiInvoiceLines(String text) {
     final head = _isAiHeader(c, first: first);
     first = false;
     // 한 글자 품목(무·파·쌀·귤)도 받음 · 첫 줄(거래처 | 상호 | 전화 | 날짜)은 '거래처' 글자를 빼먹어도 거름
-    if (head || !RegExp(r'[가-힣]|[A-Za-z]{2,}').hasMatch(c[0]) || c[0].contains('품목')) continue;
+    if (head || !RegExp(r'[가-힣]|[A-Za-z]{2,}').hasMatch(c[0]) || c[0].contains('품목') || _aiTotalRow.hasMatch(c[0].replaceAll(' ', ''))) continue;
     int? numOf(int i) => i < c.length ? int.tryParse(c[i].replaceAll(RegExp(r'[^0-9]'), '')) : null;
     final qty = numOf(3);
     out.add(OcrItem(
@@ -115,10 +117,65 @@ List<OcrItem> parseAiInvoiceLines(String text) {
       unit: c.length > 2 && c[2] != '-' ? c[2] : '',
       qty: qty != null && qty <= 100000 ? qty : null,
       price: c.length > 4 && c[4].replaceAll(RegExp(r'[^0-9]'), '').isNotEmpty ? numOf(4) : null,
+      amount: c.length > 5 && c[5].replaceAll(RegExp(r'[^0-9]'), '').isNotEmpty ? numOf(5) : null,
     ));
     if (out.length >= 40) break;
   }
   return out;
+}
+
+final _aiTotalRow = RegExp(r'^(합계|총합계|총계|총액|합계금액|소계|공급가액|세액|부가세)$');
+
+/// 숫자 맞춰 보기 때 쓰는 이 가게 정보: 이 품목의 최근 발주 수량(명세서 단위)·평소 단가(명세서 단위 1개, 원)
+typedef InvoiceLineHint = ({int? orderedQty, double? usualPrice});
+
+/// 12/13: 손글씨 명세표 숫자 맞춰 보기 (AI를 더 부르지 않음). 수량 × 단가 = 금액이 되게 고침
+///  - 단가가 안 적혔으면 단가 = 금액 ÷ 수량
+///  - 수량을 못 읽었으면 수량 = 금액 ÷ 단가 (나누어떨어질 때)
+///  - 셋이 안 맞으면 숫자 한 자리만 다른 쪽("3"↔"30", "5"↔"6")을 고침. 수량·단가 둘 다 그럴듯하면
+///    ("3 × 12,000" ↔ "30 × 1,200") [hint]의 발주 수량 → 평소 단가로 고르고, 모르면 그대로 (사장님 확인)
+///  - 금액이 없거나 덤(0원)이거나 안 나누어떨어지면 그대로
+List<OcrItem> reconcileAmounts(List<OcrItem> items, {InvoiceLineHint Function(OcrItem o)? hint}) =>
+    [for (final o in items) _reconcile(o, hint)];
+
+OcrItem _reconcile(OcrItem o, InvoiceLineHint Function(OcrItem o)? hint) {
+  final a = o.amount, p = o.price, q = o.qty;
+  if (a == null || a <= 0 || p == 0) return o;
+  OcrItem fixed(int? qty, int? price) => OcrItem(name: o.name, qty: qty, spec: o.spec, unit: o.unit, price: price, amount: a);
+  if (p == null) return q != null && q > 0 ? fixed(q, (a / q).round()) : o;
+  final q2 = a % p == 0 && a ~/ p <= 100000 ? a ~/ p : null; // 금액·단가가 말하는 수량
+  if (q2 != null && q2 == q) return o; // 이미 맞음
+  if (q == null) return q2 == null ? o : fixed(q2, p);
+  final p2 = q > 0 && a % q == 0 ? a ~/ q : null; // 금액·수량이 말하는 단가
+  final qtyOff = q2 != null && _oneDigitOff('$q', '$q2');
+  final priceOff = p2 != null && _oneDigitOff('$p', '$p2');
+  if (qtyOff && !priceOff) return fixed(q2, p);
+  if (priceOff && !qtyOff) return fixed(q, p2);
+  if (!qtyOff) return o;
+  final h = hint?.call(o);
+  if (h?.orderedQty == q2) return fixed(q2, p);
+  if (h?.orderedQty == q) return fixed(q, p2);
+  final u = h?.usualPrice;
+  if (u == null || u <= 0) return o;
+  double off(int v) => log(v / u).abs();
+  return off(p) <= off(p2!) ? fixed(q2, p) : fixed(q, p2);
+}
+
+/// 숫자 글자 하나만 다름 (한 글자 넣기·빼기·바꾸기): "3"↔"30", "5"↔"6", "120"↔"12"
+bool _oneDigitOff(String x, String y) {
+  if (x == y || (x.length - y.length).abs() > 1) return false;
+  var i = 0, j = 0, edits = 0;
+  while (i < x.length && j < y.length) {
+    if (x[i] == y[j]) {
+      i++;
+      j++;
+      continue;
+    }
+    if (++edits > 1) return false;
+    if (x.length >= y.length) i++;
+    if (y.length >= x.length) j++;
+  }
+  return edits + (x.length - i) + (y.length - j) <= 1;
 }
 
 final _aiDate = RegExp(r'^\d{4}-\d{2}-\d{2}$'), _aiPhone = RegExp(r'^\d{2,4}-\d{3,4}-\d{4}$');

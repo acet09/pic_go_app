@@ -274,8 +274,9 @@ class StoreRepository {
         final snap = await tx.get(ref);
         if (snap.data()?['상태'] != '접수') return false;
         deduct.forEach((itemId, q) => tx.update(_items.doc(itemId), {'현재재고': FieldValue.increment(-q)}));
-        for (final h in history) {
-          tx.set(_history.doc(), _historyTo(h));
+        // 12/13: 차감 품목마다 한 장씩 쓰던 재고이력을 한 장으로 묶음 (주문 1건 쓰기 2D+1 → D+2번)
+        for (final d in historyDocs(history)) {
+          tx.set(_history.doc(), d);
         }
         tx.update(ref, {'상태': '처리됨', '처리일시': FieldValue.serverTimestamp(), '차감내역': lines});
         return true;
@@ -311,6 +312,34 @@ class StoreRepository {
   }
 
   Future<void> addHistory(HistoryEntry h) => _history.doc().set(_historyTo(h));
+
+  /// 12/13: 한 번에 생긴 재고이력 여러 건(입고 승인 한 번 등)을 문서 하나로 저장 (쓰기 1번)
+  Future<void> addHistoryAll(List<HistoryEntry> list) async {
+    if (list.isEmpty) return;
+    final batch = _db.batch();
+    for (final d in historyDocs(list)) {
+      batch.set(_history.doc(), d);
+    }
+    await batch.commit();
+  }
+
+  /// 12/13: 재고이력 → 저장할 문서들. 1건이면 예전과 같은 한 건 문서, 여러 건이면 [demoPackSize]건씩 묶은 문서
+  /// (맨 위 '일시' = 묶음 안의 가장 늦은 시각이라 최신순 읽기에 그대로 걸림)
+  @visibleForTesting
+  static List<Map<String, dynamic>> historyDocs(List<HistoryEntry> list) {
+    if (list.length == 1) return [_historyTo(list.first)];
+    final out = <Map<String, dynamic>>[];
+    for (var i = 0; i < list.length; i += demoPackSize) {
+      final part = list.skip(i).take(demoPackSize).toList();
+      final latest = part.map((h) => h.time).reduce((a, b) => a.isAfter(b) ? a : b);
+      out.add({'일시': Timestamp.fromDate(latest), '건수': part.length, '기록': [for (final h in part) _historyTo(h)]});
+    }
+    return out;
+  }
+
+  /// 재고이력 문서 하나 → 기록들 (묶음 문서면 여러 건, 예전 한 건 문서면 한 건)
+  @visibleForTesting
+  static List<HistoryEntry> historyFromDoc(Map<String, dynamic> m) => m['기록'] is List ? unpackHistory(m) : [_historyFrom(m)];
 
   static Map<String, dynamic> _historyTo(HistoryEntry h) => {
         '품목ID': h.itemId,
@@ -355,17 +384,42 @@ class StoreRepository {
 
   /// 최근 재고 변동 [limit]건 (최신순). 12/13: 시연 기록 묶음도 함께 읽어 날짜순으로 합침
   Future<List<HistoryEntry>> loadHistory({int limit = 600}) async {
-    final res = await Future.wait([
-      _history.orderBy('일시', descending: true).limit(limit).get(),
-      _demoPacks.get(),
-    ]);
-    return mergeHistory([for (final d in res[0].docs) _historyFrom(d.data())], [for (final d in res[1].docs) ...unpackHistory(d.data())], limit);
+    final res = await Future.wait<Object>([_savedHistory(limit), _demoPacks.get()]);
+    final packs = res[1] as QuerySnapshot<Map<String, dynamic>>;
+    return mergeHistory(res[0] as List<HistoryEntry>, [for (final d in packs.docs) ...unpackHistory(d.data())], limit);
+  }
+
+  /// 앱을 켤 때 처음 읽는 재고이력 문서 수. 12/13: 묶음 문서에는 여러 건이 들어 있어 보통 이만큼만 읽어도 [limit]건이 참
+  static const historyFirstPage = 60;
+
+  /// '재고이력' 문서를 최신순으로 [limit]건이 찰 때까지만 읽음 (예전: 문서 600개를 늘 읽음).
+  /// 모자라면 남은 건수만큼만 더 읽으니 예전 한 건 문서만 있어도 읽는 문서 수는 예전과 같음
+  Future<List<HistoryEntry>> _savedHistory(int limit) async {
+    final out = <HistoryEntry>[];
+    var packed = false;
+    DocumentSnapshot<Map<String, dynamic>>? last;
+    var page = historyFirstPage < limit ? historyFirstPage : limit;
+    while (page > 0) {
+      var q = _history.orderBy('일시', descending: true).limit(page);
+      if (last != null) q = q.startAfterDocument(last);
+      final docs = (await q.get()).docs;
+      for (final d in docs) {
+        final data = d.data();
+        packed |= data['기록'] is List;
+        out.addAll(historyFromDoc(data));
+      }
+      if (docs.length < page || out.length >= limit) break;
+      last = docs.last;
+      page = limit - out.length;
+    }
+    if (packed) out.sort((a, b) => b.time.compareTo(a.time));
+    return out;
   }
 
   /// 따로 저장한 재고이력과 시연 기록 묶음을 합쳐 최신순 [limit]건
   @visibleForTesting
   static List<HistoryEntry> mergeHistory(List<HistoryEntry> saved, List<HistoryEntry> packed, int limit) {
-    if (packed.isEmpty) return saved; // 묶음이 없으면 예전과 같음
+    if (packed.isEmpty) return saved.length > limit ? saved.sublist(0, limit) : saved; // 묶음이 없으면 예전과 같음
     final all = [...saved, ...packed]..sort((a, b) => b.time.compareTo(a.time));
     return all.length > limit ? all.sublist(0, limit) : all;
   }

@@ -19,7 +19,10 @@ class GeminiRest {
   static bool get hasKey => _key.trim().isNotEmpty;
 
   /// 한도 초과 오류인지 (Firebase QuotaExceeded · 429 · RESOURCE_EXHAUSTED · quota)
-  static bool isQuota(Object e) => e is QuotaExceeded || RegExp(r'quota|429|RESOURCE_EXHAUSTED', caseSensitive: false).hasMatch('$e');
+  /// 12/13: "Your prepayment credits are depleted"(선불 크레딧 소진)도 포함. Firebase는 이 오류를 429 표시 없이 문장만 넘겨서
+  /// 예전에는 팀원 키로 넘어가지 못했음
+  static bool isQuota(Object e) =>
+      e is QuotaExceeded || RegExp(r'quota|429|RESOURCE_EXHAUSTED|prepayment|credits? (are |is )?depleted', caseSensitive: false).hasMatch('$e');
 
   /// 부를 주소 (키 없음)
   @visibleForTesting

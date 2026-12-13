@@ -1147,7 +1147,20 @@ class AppState extends ChangeNotifier {
     final h = HistoryEntry(itemId: id, delta: delta, after: item.qty, reason: reason, time: DateTime.now(), kind: kind ?? HistoryEntry.kindOf(reason));
     history.insert(0, h);
     if (history.length > 600) history.removeRange(600, history.length);
-    _save((r) => r.addHistory(h));
+    _queueHistory(h);
+  }
+
+  /// 12/13: 한 번에 생긴 재고이력(입고 승인 한 번에 품목마다 2~3건 등)을 모았다가 Firestore 문서 하나로 저장 (쓰기 횟수 절약)
+  final List<HistoryEntry> _historyOut = [];
+
+  void _queueHistory(HistoryEntry h) {
+    _historyOut.add(h);
+    if (_historyOut.length > 1) return; // 이미 저장 예약됨 (지금 하던 일이 끝나면 한꺼번에)
+    scheduleMicrotask(() {
+      final list = [..._historyOut];
+      _historyOut.clear();
+      _save((r) => r.addHistoryAll(list));
+    });
   }
 
   // ---------------- 추가 소모 · 폐기 (정산 후 수동 입력) ----------------
@@ -2654,6 +2667,45 @@ class AppState extends ChangeNotifier {
   /// 손글씨 명세표를 AI가 읽을 때 알려 줄 품목명: 등록한 품목, 아직 없으면(초기 등록) 자주 쓰는 식자재 이름
   List<String> get aiItemHints => items.isNotEmpty ? [for (final x in items) x.name] : [for (final x in seedItems()) x.name];
 
+  /// 12/13: 손글씨 명세표를 AI가 읽을 때 알려 줄 최근 발주 내용 (입고 예정). "한빛식자재: 완숙토마토 50개, 양파 15kg"
+  /// 휴대폰이 읽은 거래처([supplier])가 입고 예정 거래처와 같으면 그 거래처 것만, 아니면 최근 발주 3건까지
+  List<String> aiOrderHints({String? supplier}) {
+    final list = [for (final e in expectedDeliveries.reversed) if (e.lines.isNotEmpty) e];
+    final key = normalizeStoreName(supplier ?? '');
+    final same = key.isEmpty ? const <ExpectedDelivery>[] : [for (final e in list) if (normalizeStoreName(e.supplier) == key) e];
+    String qtyText(int q, String unit) {
+      if ((unit == 'g' || unit == 'ml') && q >= 1000 && q % 100 == 0) {
+        final big = q / 1000;
+        return '${big == big.roundToDouble() ? big.round() : big}${unit == 'g' ? 'kg' : 'L'}';
+      }
+      return '$q$unit';
+    }
+    return [
+      for (final e in (same.isNotEmpty ? same : list).take(3))
+        if (e.lines.any((l) => itemById(l.itemId) != null))
+          '${e.supplier}: ${[for (final l in e.lines) if (itemById(l.itemId) case final x?) '${x.name} ${qtyText(l.qty, x.unit)}'].join(', ')}',
+    ];
+  }
+
+  /// 12/13: 손글씨 명세표 숫자 맞춰 보기용 품목 정보 ([reconcileAmounts]).
+  /// 최근 발주 수량(재고 단위 → 명세서 단위로)·평소 단가(기본단위 단가 × 명세서 1단위 양). 모르면 null
+  InvoiceLineHint invoiceLineHint(OcrItem o) {
+    final item = registeredItemFor(o);
+    if (item == null) return (orderedQty: null, usualPrice: null);
+    final b = baseUnitOf(o.unit, invoiceItemSpec(o));
+    final per = b.unit == item.unit && b.perPack > 0 ? b.perPack : null;
+    int? ordered;
+    for (final e in expectedDeliveries.reversed) {
+      final l = e.lines.where((l) => l.itemId == item.id).firstOrNull;
+      if (l == null) continue;
+      final n = per == null ? null : l.qty / per;
+      if (n != null && n >= 1 && (n - n.round()).abs() < 1e-6) ordered = n.round();
+      break;
+    }
+    final cost = item.unitCost;
+    return (orderedQty: ordered, usualPrice: cost != null && per != null ? cost * per : null);
+  }
+
   /// 마지막 인식이 실패했는지 (1단계에 다시 시도 안내)
   bool ocrFailed = false;
 
@@ -2676,7 +2728,8 @@ class AppState extends ChangeNotifier {
         // 손글씨·흐린 명세표 (12/12): 사진을 AI(Gemini)가 직접 읽음, 안 되면 읽은 글자를 정리. 10초 안 (사장님 확인 필수)
         ocrStage = 'AI가 손글씨 명세표를 정리하는 중…';
         notifyListeners();
-        final ai = await readInvoiceWithAi(path, r, knownNames: aiItemHints, storeName: member?.storeName ?? '');
+        final ai = await readInvoiceWithAi(path, r,
+            knownNames: aiItemHints, storeName: member?.storeName ?? '', orders: aiOrderHints(supplier: r.supplier), lineHint: invoiceLineHint);
         if (ai != null) {
           r = ai;
           invoiceByAi = true;
