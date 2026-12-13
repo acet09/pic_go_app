@@ -146,7 +146,11 @@ void main() {
       final s = demoState();
       final b = s.suppliers.firstWhere((x) => x.id == 'supB');
       final lines = [(s.itemById('cream')!, 2000.0)];
-      expect(s.restockMessage(b, lines, urgent: true), startsWith('[긴급] 안녕하세요 다온축산'));
+      // 12/13: 긴급 발주 양식 (가게 이름 → 긴급입고 요청 → 품목 → 발주 가능한지요?)
+      final urgent = s.restockMessage(b, lines, urgent: true);
+      expect(urgent, startsWith('안녕하세요 픽고'));
+      expect(urgent, contains('입니다.\n긴급입고 요청드립니다.\n- '));
+      expect(urgent, endsWith('발주 가능한지요?'));
       expect(s.restockMessage(b, lines), startsWith('안녕하세요 다온축산'));
     });
   });

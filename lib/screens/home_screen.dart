@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:provider/provider.dart';
 
+import '../models/item.dart' show ExpectedDelivery;
 import '../state/app_state.dart';
 import '../theme/app_colors.dart';
+import '../widgets/delivery_confirm_sheet.dart';
 import '../widgets/form_parts.dart' show toast;
 import '../widgets/hidden_tap.dart';
 import 'home_store.dart';
@@ -198,11 +200,27 @@ class _HomeNotices extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
     final today = s.todayDeliveries;
+    final waiting = s.unconfirmedDeliveries; // 12/13: 긴급 발주 문자를 보내고 거래처 답을 기다리는 중
     final warnings = s.runOutWarnings;
-    if (today.isEmpty && warnings.isEmpty) return const SizedBox.shrink();
+    if (today.isEmpty && warnings.isEmpty && waiting.isEmpty) return const SizedBox.shrink();
+    Widget? kind(ExpectedDelivery e) => AppState.deliveryKindText(e).isEmpty ? null : DeliveryKindBadge(e);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (waiting.isNotEmpty)
+          _NoticeStrip(
+            bg: AppColors.blueLight,
+            fg: AppColors.blueDark,
+            icon: Icons.send_rounded,
+            title: '거래처 확인 전 ${waiting.length}건',
+            lines: [
+              for (final e in waiting) '${e.supplier} · ${e.summary}',
+              waiting.length == 1 && waiting.first.sentAt.isNotEmpty ? '${waiting.first.sentAt} 보냄 · 답장 오면 눌러 주세요' : '답장 오면 눌러 주세요',
+            ],
+            badges: [for (final e in waiting) kind(e)],
+            action: '확인됨 ›',
+            onTap: () => waiting.length == 1 ? showDeliveryConfirmSheet(context, waiting.first) : s.setTab(AppState.tabIntake),
+          ),
         if (today.isNotEmpty)
           _NoticeStrip(
             bg: AppColors.warnBg,
@@ -210,6 +228,7 @@ class _HomeNotices extends StatelessWidget {
             icon: Icons.local_shipping_rounded,
             title: '오늘 입고 ${today.length}건',
             lines: [for (final e in today) '${e.supplier} · ${e.summary}'],
+            badges: [for (final e in today) kind(e)],
             action: '검수 ›',
             onTap: () => s.setTab(AppState.tabIntake),
           ),
@@ -245,12 +264,16 @@ class _NoticeStrip extends StatelessWidget {
     required this.lines,
     required this.action,
     required this.onTap,
+    this.badges = const [],
   });
   final Color bg;
   final Color fg;
   final IconData icon;
   final String title;
   final List<String> lines;
+
+  /// 12/13: 줄 앞에 붙는 뱃지 (정기·긴급). [lines]와 같은 순서, 없으면 null
+  final List<Widget?> badges;
   final String action;
   final VoidCallback onTap;
 
@@ -279,15 +302,20 @@ class _NoticeStrip extends StatelessWidget {
                         title,
                         style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: fg),
                       ),
-                      for (final l in lines)
+                      for (final (i, l) in lines.indexed)
                         Padding(
                           padding: const EdgeInsets.only(top: 2),
-                          child: Text(
-                            l,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: fg),
-                          ),
+                          child: Row(children: [
+                            if (i < badges.length && badges[i] != null) ...[badges[i]!, const SizedBox(width: 5)],
+                            Expanded(
+                              child: Text(
+                                l,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: fg),
+                              ),
+                            ),
+                          ]),
                         ),
                     ],
                   ),

@@ -242,8 +242,10 @@ class _RestockScreenState extends State<RestockScreen> {
           return;
         }
         s.saveRestock(sup, lines, text);
-        s.addOrder(sup, lines);
-        toast(context, '$name에 발주 문자를 보냈어요.$late 물건이 오면 [주문대로 입고]를 누르세요.');
+        _addOrder(s, sup, lines, sms: true);
+        toast(context, _plan == null
+            ? '$name에 긴급 발주 문자를 보냈어요.$late 답장을 받으면 홈에서 [확인됨]을 누르세요.'
+            : '$name에 발주 문자를 보냈어요.$late 물건이 오면 [주문대로 입고]를 누르세요.');
         return;
       }
     }
@@ -265,8 +267,10 @@ class _RestockScreenState extends State<RestockScreen> {
       return;
     }
     s.saveRestock(sup, lines, text);
-    s.addOrder(sup, lines);
-    toast(context, '$why문자 앱을 열었어요. 보내 주세요. 물건이 오면 입고 화면에서 [주문대로 입고]를 누르면 돼요.');
+    _addOrder(s, sup, lines, sms: true);
+    toast(context, _plan == null
+        ? '$why문자 앱을 열었어요. 보내 주세요. 답장을 받으면 홈에서 [확인됨]을 누르세요.'
+        : '$why문자 앱을 열었어요. 보내 주세요. 물건이 오면 입고 화면에서 [주문대로 입고]를 누르면 돼요.');
   }
 
   /// 전화로 주문했거나 문자 앱이 없을 때: 발주 내용만 입고 예정으로 저장
@@ -278,8 +282,16 @@ class _RestockScreenState extends State<RestockScreen> {
       return;
     }
     s.saveRestock(sup, lines, _message.text);
-    s.addOrder(sup, lines);
+    _addOrder(s, sup, lines, sms: false);
     toast(context, '${sup?.name ?? '발주'} 입고 예정으로 저장했어요. 물건이 오면 [주문대로 입고]를 누르세요.');
+  }
+
+  /// 12/13: 입고 예정에 긴급·정기 구분을 남김. 긴급 발주를 문자로 보냈으면 거래처 답장 전까지 '확인 전'
+  /// (정기 발주는 요일이 미리 정해진 약속, 전화 주문은 통화로 확인했으니 바로 입고 예정)
+  void _addOrder(AppState s, Supplier? sup, List<(Item, double)> lines, {required bool sms}) {
+    final plan = _plan;
+    s.addOrder(sup, lines,
+        kind: plan == null ? '긴급' : '정기', planName: plan == null ? '' : AppState.orderPlanName(plan), confirmed: plan != null || !sms);
   }
 
   /// 안전재고보다 적은 품목 → 빨간 [부족] · 처음부터 체크

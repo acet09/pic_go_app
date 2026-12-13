@@ -12,6 +12,7 @@ import '../services/market_price_service.dart';
 import '../services/invoice_ai.dart';
 import '../services/invoice_ocr.dart';
 import '../services/llm_service.dart';
+import '../services/sms_service.dart';
 import '../services/notify_service.dart';
 import '../services/photo_store.dart';
 import '../services/store_repository.dart';
@@ -671,7 +672,8 @@ class AppState extends ChangeNotifier {
 
   // ---------------- 발주 → 입고 예정 → 주문대로 입고 ----------------
   /// 발주(문자·전화)를 입고 예정으로 저장. 같은 거래처의 입고 예정 중 같은 품목이 든 것은 이번 발주로 바꿈
-  void addOrder(Supplier? sup, List<(Item, double)> lines) {
+  /// 12/13: [kind] '긴급'·'정기', [planName] 정기 발주 이름, [confirmed] false면 '거래처 확인 전' (긴급 문자: 답장 받고 [확인됨])
+  void addOrder(Supplier? sup, List<(Item, double)> lines, {String kind = '', String planName = '', bool confirmed = true}) {
     if (lines.isEmpty) return;
     final now = DateTime.now();
     String two(int n) => n.toString().padLeft(2, '0');
@@ -683,6 +685,10 @@ class AppState extends ChangeNotifier {
       date: ymd(now),
       summary: lines.length == 1 ? lines.first.$1.name : '${lines.first.$1.name} 외 ${lines.length - 1}품목',
       lines: [for (final (x, q) in lines) ExpectedLine(x.id, q.round())],
+      kind: kind,
+      planName: planName,
+      confirmed: confirmed,
+      sentAt: '${two(now.hour)}:${two(now.minute)}',
     );
     // 같은 거래처 입고 예정 중 같은 품목이 든 것만 이번 발주로 바꿈 (12/12: 월 채소·금 육류처럼 품목이 다른 발주는 따로 쌓임)
     final key = normalizeStoreName(name);
@@ -1474,14 +1480,171 @@ class AppState extends ChangeNotifier {
     return out;
   }
 
-  /// 오늘 들어올 입고 예정 (홈 '오늘 입고' 안내)
+  /// 오늘 들어올 입고 예정 (홈 '오늘 입고' 안내). 12/13: 거래처 확인 전 발주는 빼고
   List<ExpectedDelivery> get todayDeliveries {
     final today = ymd(DateTime.now());
     return [
       for (final e in expectedDeliveries)
-        if (e.date == today) e,
+        if (e.confirmed && e.date == today) e,
     ];
   }
+
+  /// 12/13: 문자는 보냈지만 거래처 답을 아직 못 받은 발주 (홈 '거래처 확인 전')
+  List<ExpectedDelivery> get unconfirmedDeliveries => [for (final e in expectedDeliveries) if (!e.confirmed) e];
+
+  /// 12/13: 거래처 답장을 받고 [확인됨] → 고른 입고일로 입고 예정이 됨
+  void confirmDelivery(ExpectedDelivery e, DateTime date) {
+    final i = expectedDeliveries.indexOf(e);
+    if (i < 0) return;
+    expectedDeliveries = [...expectedDeliveries]..[i] = e.copyWith(confirmed: true, date: ymd(date));
+    final list = expectedDeliveries;
+    _save((r) => r.saveExpected(list));
+    notifyListeners();
+  }
+
+  // ---------------- 12/13: 거래처 답장 문자 → 자동 [확인됨] ----------------
+  String _replyWatchKey = '';
+
+  /// 답을 기다리는 발주(확인 전)의 거래처 번호를 안드로이드에 알려 그 번호의 답장 문자만 받음. 바뀌었을 때만 다시 알림
+  void syncReplyWatch() {
+    final phones = <String>{
+      for (final e in unconfirmedDeliveries) SmsService.normalizePhone(_supplierPhone(e)),
+    }.where((p) => p.length >= 9).toList()
+      ..sort();
+    final key = phones.join(',');
+    if (key == _replyWatchKey) return;
+    _replyWatchKey = key;
+    final names = <String, String>{
+      for (final e in unconfirmedDeliveries)
+        if (_supplierPhone(e).isNotEmpty) e.supplier: _supplierPhone(e),
+    };
+    unawaited(SmsService.watchReplies(phones, (phone, body) => unawaited(handleSupplierReply(phone, body)), names: names));
+    // 채팅+(RCS) 답장은 '알림 접근'이 켜져 있어야 받음 → 꺼져 있으면 앱을 켠 동안 한 번만 안내
+    if (phones.isNotEmpty && !_notifAccessTold) {
+      unawaited(SmsService.hasNotificationAccess().then((ok) {
+        if (ok || _notifAccessTold || !SmsService.canSendDirect || _replyWatchKey.isEmpty) return;
+        _notifAccessTold = true;
+        if (replyAccessHint) orderNotice.value = "채팅+로 온 거래처 답장도 자동으로 받으려면\n설정 > 알림 > 알림 접근에서 '픽고'를 켜 주세요.";
+      }));
+    }
+  }
+
+  bool _notifAccessTold = false;
+
+  /// 알림 접근 안내를 띄울지 (테스트에서는 끔)
+  @visibleForTesting
+  static bool replyAccessHint = true;
+  String _lastReplyKey = '';
+  DateTime _lastReplyAt = DateTime(2000);
+
+  String _supplierPhone(ExpectedDelivery e) {
+    for (final s in suppliers) {
+      if (s.id == e.supplierId) return s.phone;
+    }
+    return '';
+  }
+
+  static final _replyDecline = RegExp(r'안\s*됩|안\s*돼|안\s*되|불가|어렵|어려|품절|없어요|없습니다|힘들|못\s*보내|못\s*갑|못\s*해|죄송|마감');
+  static final _replyHold = RegExp(r'확인해\s*보|알아\s*보|연락\s*드|연락\s*줄|잠시|잠깐|기다|나중|다시|\?|될지|모르');
+  static final _replyAccept = RegExp(r'네|넵|넹|예|가능|됩니다|돼요|되요|보내|드릴게|드리겠|알겠|접수|출발|갑니다|갈게|배송|납품|ok|ㅇㅋ|오케이', caseSensitive: false);
+
+  /// 답장 글만으로 판정 (AI를 못 쓸 때): 'accept' 수락 · 'decline' 거절 · 'unknown' 모름
+  @visibleForTesting
+  static String replyVerdictByRule(String body) {
+    if (_replyDecline.hasMatch(body)) return 'decline';
+    if (_replyHold.hasMatch(body)) return 'unknown';
+    return _replyAccept.hasMatch(body) ? 'accept' : 'unknown';
+  }
+
+  /// 답장에 적힌 입고일 ("내일 오전" · "12/15" · "12월 15일"). 없으면 null
+  @visibleForTesting
+  static DateTime? replyDate(String body, DateTime now) {
+    final today = DateTime(now.year, now.month, now.day);
+    final m = RegExp(r'(\d{1,2})\s*[월/.]\s*(\d{1,2})').firstMatch(body);
+    if (m != null) {
+      final mo = int.parse(m.group(1)!), d = int.parse(m.group(2)!);
+      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+        var date = DateTime(today.year, mo, d);
+        if (date.isBefore(today)) date = DateTime(today.year + 1, mo, d);
+        return date;
+      }
+    }
+    if (body.contains('모레')) return today.add(const Duration(days: 2));
+    if (RegExp(r'내일|명일|낼').hasMatch(body)) return today.add(const Duration(days: 1));
+    if (RegExp(r'오늘|금일|지금|바로|곧').hasMatch(body)) return today;
+    return null;
+  }
+
+  /// AI 판정 글("ACCEPT|2026-12-14") → (판정, 입고일). 형식이 아니면 null
+  @visibleForTesting
+  static (String, DateTime?)? parseAiReplyVerdict(String? out, DateTime now) {
+    final t = (out ?? '').trim().toUpperCase();
+    if (t.startsWith('DECLINE')) return ('decline', null);
+    if (t.startsWith('UNKNOWN')) return ('unknown', null);
+    if (!t.startsWith('ACCEPT')) return null;
+    final m = RegExp(r'(\d{4})-(\d{2})-(\d{2})').firstMatch(t);
+    if (m == null) return ('accept', null);
+    final d = DateTime(int.parse(m.group(1)!), int.parse(m.group(2)!), int.parse(m.group(3)!));
+    final today = DateTime(now.year, now.month, now.day);
+    // 지난 날짜나 너무 먼 날짜는 믿지 않음
+    return ('accept', d.isBefore(today) || d.difference(today).inDays > 60 ? null : d);
+  }
+
+  /// 거래처 번호에서 답장 문자가 옴: 제미나이가 수락·거절을 판정(안 되면 글자 규칙으로)하고,
+  /// 수락이면 그 발주를 자동으로 [확인됨] → "오늘 입고 / 입고 예정"으로 넘김. 거절·모름이면 그대로 두고 알리기만 함
+  Future<void> handleSupplierReply(String phone, String body, {DateTime? now}) async {
+    final from = SmsService.normalizePhone(phone);
+    final text = body.trim();
+    if (from.isEmpty || text.isEmpty) return;
+    final waiting = [for (final e in unconfirmedDeliveries) if (SmsService.normalizePhone(_supplierPhone(e)) == from) e];
+    if (waiting.isEmpty) return;
+    // 같은 답장이 문자 신호와 알림 양쪽으로 들어오거나 알림이 다시 떠도 한 번만 처리
+    final key = '$from|$text';
+    final seen = DateTime.now();
+    if (key == _lastReplyKey && seen.difference(_lastReplyAt).inSeconds < 20) return;
+    _lastReplyKey = key;
+    _lastReplyAt = seen;
+    final target = waiting.last; // 같은 번호로 여러 건이면 가장 나중에 보낸 발주
+    final at = now ?? DateTime.now();
+    (String, DateTime?)? ai;
+    final llm = LlmService.instance;
+    if (llm.isReady) {
+      try {
+        ai = parseAiReplyVerdict(await llm.judgeSupplierReply(text, '${ymd(at)}(${'월화수목금토일'[at.weekday - 1]}요일)'), at);
+      } catch (_) {
+        ai = null;
+      }
+    }
+    final verdict = ai?.$1 ?? replyVerdictByRule(text);
+    debugPrint('거래처 답장 판정: $verdict (${ai == null ? '글자 규칙' : 'AI'})'); // 번호·내용은 남기지 않음
+    final short = text.replaceAll(RegExp(r'\s+'), ' ');
+    final quote = '"${short.length > 40 ? '${short.substring(0, 40)}…' : short}"';
+    if (verdict != 'accept') {
+      orderNotice.value = verdict == 'decline'
+          ? '${target.supplier}에서 발주가 어렵다고 답했어요.\n$quote'
+          : '${target.supplier} 답장이 왔어요. 확인해 주세요.\n$quote';
+      return;
+    }
+    // 답을 기다리는 사이 사장님이 직접 눌렀으면 건드리지 않음
+    if (!unconfirmedDeliveries.contains(target)) return;
+    final today = DateTime(at.year, at.month, at.day);
+    final date = ai?.$2 ?? replyDate(text, at) ?? today;
+    confirmDelivery(target, date);
+    orderNotice.value = '${target.supplier} 답장 $quote\n${date == today ? '오늘' : '${date.month}/${date.day}'} 입고로 자동 처리했어요.';
+  }
+
+  /// 12/13: 입고 예정 앞에 붙는 발주 종류 글자 ("긴급" · "정기 · 월 채소"). 예전 저장분은 ''
+  static String deliveryKindText(ExpectedDelivery e) => switch (e.kind) {
+        '긴급' => '긴급',
+        '정기' => e.planName.isEmpty || e.planName == '정기 발주' ? '정기' : '정기 · ${e.planName}',
+        _ => '',
+      };
+
+  /// 12/13: 입고 예정 품목 글자 "완숙토마토 15kg · 양파 10kg · 생크림 6개" (거래처 확인 창)
+  String deliveryLinesText(ExpectedDelivery e) => [
+        for (final l in e.lines)
+          if (itemById(l.itemId) case final x?) '${x.name} ${orderQtyText(l.qty.toDouble(), x.unit)}',
+      ].join(' · ');
 
   /// 재고 부족 알림 문구: 제목 "재고 부족: 생크림 · 우유 · 베이컨", 내용 "다온축산 다음 발주일: 금요일".
   /// 발주일 전에 떨어질 품목이 있으면 내용을 두 줄로: "완숙토마토 오늘 소진 예상\n한빛식자재 다음 발주일 목요일보다 빨라요"
@@ -1533,9 +1696,20 @@ class AppState extends ChangeNotifier {
     return need <= 0 ? 0 : need.ceilToDouble();
   }
 
-  /// 문자 초안
+  /// 문자 초안. 12/13: 긴급 발주는 "안녕하세요 픽고 (가게)입니다. / 긴급입고 요청드립니다. / - 품목 / 발주 가능한지요?"
+  /// (거래처가 답장하면 사장님이 [확인됨]을 누르는 흐름이라 되는지 묻는 말로 끝남)
   String restockMessage(Supplier? sup, List<(Item, double)> lines, {bool urgent = false}) {
     final store = member?.storeName ?? '';
+    if (urgent) {
+      // 가게 이름이 이미 "픽고…"로 시작하면 "픽고"를 두 번 쓰지 않음
+      final who = store.isEmpty ? '픽고' : (store.startsWith('픽고') ? store : '픽고 $store');
+      final u = StringBuffer('안녕하세요 $who입니다.\n긴급입고 요청드립니다.\n');
+      for (final (x, q) in lines) {
+        u.writeln('- ${x.name} ${fmt(q)}${x.unit}');
+      }
+      u.write('발주 가능한지요?');
+      return u.toString();
+    }
     final b = StringBuffer(
       '${urgent ? '[긴급] ' : ''}안녕하세요${sup == null ? '' : ' ${sup.name}'}, ${store.isEmpty ? '' : '$store입니다. '}재입고 요청드립니다.\n',
     );
@@ -2673,17 +2847,10 @@ class AppState extends ChangeNotifier {
     final list = [for (final e in expectedDeliveries.reversed) if (e.lines.isNotEmpty) e];
     final key = normalizeStoreName(supplier ?? '');
     final same = key.isEmpty ? const <ExpectedDelivery>[] : [for (final e in list) if (normalizeStoreName(e.supplier) == key) e];
-    String qtyText(int q, String unit) {
-      if ((unit == 'g' || unit == 'ml') && q >= 1000 && q % 100 == 0) {
-        final big = q / 1000;
-        return '${big == big.roundToDouble() ? big.round() : big}${unit == 'g' ? 'kg' : 'L'}';
-      }
-      return '$q$unit';
-    }
     return [
       for (final e in (same.isNotEmpty ? same : list).take(3))
         if (e.lines.any((l) => itemById(l.itemId) != null))
-          '${e.supplier}: ${[for (final l in e.lines) if (itemById(l.itemId) case final x?) '${x.name} ${qtyText(l.qty, x.unit)}'].join(', ')}',
+          '${e.supplier}: ${[for (final l in e.lines) if (itemById(l.itemId) case final x?) '${x.name} ${orderQtyText(l.qty.toDouble(), x.unit)}'].join(', ')}',
     ];
   }
 
@@ -3345,7 +3512,13 @@ class AppState extends ChangeNotifier {
     final String source;
     final String text;
     final problem = answer.isEmpty ? null : checkAiAnswer(answer, grounding);
-    if (answer.isEmpty) {
+    // 등록 안 된 이름을 콕 집어 물은 재고 질문 ("김치찌개 재고")
+    final cq = _normalizeQuestion(q);
+    final named = intent == 'stock' && _itemIn(cq) == null && _menuIn(cq) == null ? chatSubject(q) : '';
+    if (answer.contains('UNREGISTERED')) {
+      source = 'nodata';
+      text = unregisteredReply(named);
+    } else if (answer.isEmpty) {
       source = 'fail';
       text = 'AI 답변을 만들지 못했어요. 다시 질문해 주세요.';
     } else if (answer.contains('OFF_TOPIC')) {
@@ -3369,7 +3542,8 @@ class AppState extends ChangeNotifier {
       text: text,
       action: wantsRestock && lowItems.isNotEmpty ? 'restock' : null,
       source: source,
-      detail: facts?.detail,
+      // 이름을 콕 집어 물었는데 AI 답이 없거나 걸러졌으면 전체 품목 목록을 붙이지 않음
+      detail: source == 'nodata' || (named.isNotEmpty && source != 'ai') ? null : facts?.detail,
     ));
   }
 
@@ -3436,6 +3610,49 @@ class AppState extends ChangeNotifier {
   static final _salesWords = RegExp(r'팔린|팔려|팔리|팔렸|팔았|판매|인기|매출|많이나간|많이나가|잘나간|잘나가|베스트|1등|일등|순위|배달|홀');
   static final _stockWords = RegExp(r'재고|수량|몇개|남았|남은|품목|현황|얼마나있|보유');
 
+  // 12/13: "김치찌개 재고"처럼 등록 안 된 이름을 물으면 전체 품목을 늘어놓지 않고 "등록되지 않은 품목"이라고만 답함
+  static final _subjectFiller = RegExp(
+      r'알려주세요|보여주세요|알려줘|보여줘|말해줘|해주세요|주세요|해줘|얼마나|어떻게|있나요|있는지|인가요|되나요|현재|지금|오늘|전체|전부|모든|모두|우리|가게|매장|식당|확인|얼마|어때|어떤|무엇|있어|있나|있니|목록|리스트|상태|상황|재료|식자재|개수|갯수|개야|개나|가지|종류|조회|요약|정리|체크|충분|많이|뭐가|알려|보여');
+
+  /// 재고 질문에서 "재고·몇 개·알려줘" 같은 말을 빼고 남은 이름 ("김치찌개 재고" → "김치찌개"). 없으면 ''
+  @visibleForTesting
+  static String chatSubject(String q) {
+    final out = <String>[];
+    for (final word in q.split(RegExp(r'\s+'))) {
+      var t = _normalizeQuestion(word)
+          .replaceAll(RegExp(r'[^0-9A-Za-z가-힣]'), '')
+          .replaceAll(_stockWords, '')
+          .replaceAll(_subjectFiller, '');
+      final m = RegExp(r'^(.{2,})(은|는|을|를|의)$').firstMatch(t);
+      if (m != null) t = m.group(1)!;
+      if (t.length >= 2) out.add(t);
+    }
+    return out.join(' ');
+  }
+
+  /// "'김치찌개'는 등록되지 않은 품목이라 …" (받침에 따라 은/는)
+  @visibleForTesting
+  static String unregisteredReply(String name) {
+    if (name.isEmpty) return '등록되지 않은 품목이라 재고를 조회할 수 없어요. 재고 탭에 등록된 품목만 알려 드려요.';
+    final last = name.codeUnitAt(name.length - 1);
+    final hasFinal = last >= 0xAC00 && last <= 0xD7A3 && (last - 0xAC00) % 28 != 0;
+    return "'$name'${hasFinal ? '은' : '는'} 등록되지 않은 품목이라 재고를 조회할 수 없어요. 재고 탭에 등록된 품목만 알려 드려요.";
+  }
+
+  /// 질문에 들어간 판매 메뉴 (긴 이름 우선)
+  SaleMenu? _menuIn(String compact) {
+    SaleMenu? best;
+    var len = 0;
+    for (final m in menus) {
+      final n = m.name.replaceAll(RegExp(r'\s+'), '');
+      if (n.length >= 2 && n.length > len && compact.contains(n)) {
+        best = m;
+        len = n.length;
+      }
+    }
+    return best;
+  }
+
   /// 오타·줄임말을 같은 뜻으로 ("재구" → 재고, "재입" → 재입고, "재구매" → 재입고)
   static String _normalizeQuestion(String q) => q
       .replaceAll(RegExp(r'\s+'), '')
@@ -3468,7 +3685,18 @@ class AppState extends ChangeNotifier {
         '${x.name}: 현재 ${fmt(x.qty)}${x.unit}, 안전재고 ${fmt(x.safe)}${x.unit}, ${x.isLow ? '부족' : '충분'}';
 
     if (intent == 'stock') {
-      final one = _itemIn(_normalizeQuestion(q));
+      final c = _normalizeQuestion(q);
+      final one = _itemIn(c);
+      // 메뉴 이름으로 물으면 ("토마토 샐러드 재고") 그 메뉴에 들어가는 재료만
+      final menu = _menuIn(c);
+      if (menu != null && (one == null || !c.contains(one.name.replaceAll(RegExp(r'\s+'), '')))) {
+        final used = [for (final r in menu.recipe) itemById(r.itemId)].whereType<Item>().toList();
+        if (used.isEmpty) {
+          return (facts: '', detail: '', guide: '', missing: "'${menu.name}' 메뉴에 등록된 재료가 없어 재고를 알려 드릴 수 없어요.");
+        }
+        final f = '메뉴: ${menu.name}\n${[for (final x in used) '· ${line(x)}'].join('\n')}';
+        return (facts: f, detail: f, guide: '이 메뉴에 들어가는 재료 중 부족한 재료(이름)가 있는지 1~2문장으로 답해. 재료를 하나씩 나열하지 마.', missing: null);
+      }
       if (one != null) {
         final f = [
           line(one),
@@ -3485,7 +3713,10 @@ class AppState extends ChangeNotifier {
       return (
         facts: f,
         detail: list,
-        guide: '등록 품목 수와 부족 품목(이름)을 2문장으로 요약해. 품목별 수량은 화면에 따로 표시되니 하나씩 나열하지 마.',
+        guide: chatSubject(q).isEmpty
+            ? '등록 품목 수와 부족 품목(이름)을 2문장으로 요약해. 품목별 수량은 화면에 따로 표시되니 하나씩 나열하지 마.'
+            : '질문이 특정 품목이나 음식 하나의 재고를 묻는데 그 이름이 [확인된 데이터]에 없으면, 다른 말 없이 UNREGISTERED 한 단어만 써. '
+                '전체 재고를 묻는 질문일 때만 등록 품목 수와 부족 품목(이름)을 2문장으로 요약해.',
         missing: null,
       );
     }

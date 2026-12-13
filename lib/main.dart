@@ -112,6 +112,7 @@ class _MainShellState extends State<MainShell> {
     }
     _lastUid = uid;
     if (_storeReady) {
+      _state.syncReplyWatch(); // 12/13: 답을 기다리는 긴급 발주가 있으면 그 거래처 답장 문자를 받음
       _syncTimer?.cancel();
       _syncTimer = Timer(const Duration(seconds: 2), () {
         if (mounted && _storeReady) NotifyService.syncOrderDays(_state.storeUid, _state.orderDayPlans);

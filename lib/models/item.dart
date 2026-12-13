@@ -128,17 +128,50 @@ class ExpectedLine {
 }
 
 /// 입고 예정 명세표: 오늘 들어올 거래처 명세표 (아직 입고 처리 전). 그 거래처 명세표를 승인하면 목록에서 빠짐
+/// 12/13: [kind] 긴급·정기 발주 구분, [confirmed] 거래처가 발주를 받아 줬는지 (긴급 문자는 답장 받기 전까지 false)
 class ExpectedDelivery {
-  const ExpectedDelivery({required this.supplierId, required this.supplier, this.invoiceNo = '', this.date = '', this.summary = '', this.lines = const []});
+  const ExpectedDelivery({
+    required this.supplierId,
+    required this.supplier,
+    this.invoiceNo = '',
+    this.date = '',
+    this.summary = '',
+    this.lines = const [],
+    this.kind = '',
+    this.planName = '',
+    this.confirmed = true,
+    this.sentAt = '',
+  });
   final String supplierId; // 거래처ID
   final String supplier; // 거래처명
   final String invoiceNo; // 명세표 번호 (있으면)
   final String date; // 입고 예정일 yyyy-MM-dd
   final String summary; // "완숙토마토 외 5품목"
   final List<ExpectedLine> lines; // 발주한 품목·수량 (있으면 [주문대로 입고] 가능)
+  final String kind; // '긴급' · '정기' · '' (예전 저장분·직접 입력)
+  final String planName; // 정기 발주 이름 ("월 채소")
+  final bool confirmed; // 거래처 확인됨 (예전 저장분은 확인된 것으로)
+  final String sentAt; // 발주 문자 보낸 시각 "16:40"
+
+  ExpectedDelivery copyWith({String? date, bool? confirmed}) => ExpectedDelivery(
+        supplierId: supplierId,
+        supplier: supplier,
+        invoiceNo: invoiceNo,
+        date: date ?? this.date,
+        summary: summary,
+        lines: lines,
+        kind: kind,
+        planName: planName,
+        confirmed: confirmed ?? this.confirmed,
+        sentAt: sentAt,
+      );
 
   Map<String, dynamic> toMap() => {'거래처ID': supplierId, '거래처명': supplier, '명세표번호': invoiceNo, '예정일': date, '요약': summary,
         '품목': [for (final l in lines) {'품목ID': l.itemId, '수량': l.qty}],
+        if (kind.isNotEmpty) '종류': kind,
+        if (planName.isNotEmpty) '정기이름': planName,
+        if (!confirmed) '확인': false,
+        if (sentAt.isNotEmpty) '보낸시각': sentAt,
       };
 
   static ExpectedDelivery? fromMap(Object? m) {
@@ -156,6 +189,10 @@ class ExpectedDelivery {
           for (final x in m['품목'] as List)
             if (x is Map && x['품목ID'] is String && x['수량'] is num && (x['수량'] as num) > 0) ExpectedLine(x['품목ID'] as String, (x['수량'] as num).round()),
       ],
+      kind: (m['종류'] ?? '').toString(),
+      planName: (m['정기이름'] ?? '').toString(),
+      confirmed: m['확인'] != false,
+      sentAt: (m['보낸시각'] ?? '').toString(),
     );
   }
 }

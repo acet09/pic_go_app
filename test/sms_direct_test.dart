@@ -52,7 +52,7 @@ void main() {
       reply = 'sent';
       final s = await open(tester);
       final before = s.expectedDeliveries.length;
-      final body = tester.widgetList<TextField>(find.byType(TextField)).map((f) => f.controller!.text).firstWhere((t) => t.contains('재입고 요청'));
+      final body = tester.widgetList<TextField>(find.byType(TextField)).map((f) => f.controller!.text).firstWhere((t) => t.contains('입고 요청'));
       await tester.tap(find.text('발주 문자 보내기'));
       await tester.pump();
       await tester.pump();
@@ -61,7 +61,9 @@ void main() {
       expect(calls.single['phone'], '01046167155');
       expect(calls.single['body'], body);
       expect(s.expectedDeliveries.length, before + 1);
-      expect(find.textContaining('한빛식자재에 발주 문자를 보냈어요.'), findsOneWidget);
+      // 12/13: 긴급 발주는 거래처 답장 전까지 '확인 전' (홈에서 [확인됨])
+      expect(find.textContaining('한빛식자재에 긴급 발주 문자를 보냈어요.'), findsOneWidget);
+      expect((s.expectedDeliveries.last.kind, s.expectedDeliveries.last.confirmed), ('긴급', false));
       expect(find.textContaining('문자 앱'), findsNothing);
       await tester.pump(const Duration(seconds: 5));
     });

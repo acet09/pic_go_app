@@ -597,7 +597,9 @@ class _SupplierLine extends StatelessWidget {
     // 12/12: 문자 아이콘은 뺌 (발주 문자는 [발주하기] › [긴급 발주]에서)
     final badge = exp == null
         ? const SizedBox.shrink()
-        : AppBadge(exp.date == AppState.ymd(DateTime.now()) ? '오늘 입고' : '입고 예정', type: BadgeType.blue);
+        : !exp.confirmed
+            ? const AppBadge('확인 전') // 12/13: 긴급 발주 문자를 보내고 거래처 답을 기다리는 중
+            : AppBadge(exp.date == AppState.ymd(DateTime.now()) ? '오늘 입고' : '입고 예정', type: BadgeType.blue);
     final lowText = lows.isEmpty
         ? ''
         : ' · 부족: ${lows.take(2).map((x) => x.name).join('·')}${lows.length > 2 ? ' 외 ${lows.length - 2}개' : ''}';

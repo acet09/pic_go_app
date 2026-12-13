@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- 12/13: 발주 문자를 문자 앱을 열지 않고 앱 안에서 바로 보냄 (처음 한 번 허용 창, MainActivity의 picgo/sms) -->
     <uses-permission android:name="android.permission.SEND_SMS" />
+    <!-- 12/13: 긴급 발주 뒤 거래처 답장 문자를 받아 자동으로 [확인됨] 처리 (발주한 거래처 번호의 문자만 앱으로 넘김, MainActivity) -->
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <!-- 문자 권한이 있어도 유심 없는 태블릿에 설치할 수 있게 (그때는 문자 앱을 염) -->
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <application
@@ -35,6 +37,16 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- 12/13: 채팅+(RCS)로 온 거래처 답장 받기. 설정 > 알림 접근에서 사용자가 직접 켜야 동작 (ReplyNotificationListener) -->
+        <service
+            android:name=".ReplyNotificationListener"
+            android:label="픽고 거래처 답장 받기"
+            android:exported="true"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <!-- 상단 알림: 예약 알림(정기 발주일)·알림 버튼([긴급 발주] 등) 처리 (flutter_local_notifications) -->
         <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ActionBroadcastReceiver" />
         <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />

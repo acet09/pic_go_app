@@ -84,7 +84,7 @@ void main() {
     }
 
     String message(WidgetTester tester) =>
-        tester.widgetList<TextField>(find.byType(TextField)).map((f) => f.controller!.text).firstWhere((t) => t.contains('재입고 요청'));
+        tester.widgetList<TextField>(find.byType(TextField)).map((f) => f.controller!.text).firstWhere((t) => t.contains('입고 요청'));
 
     testWidgets('홈 빨간 카드 [긴급 발주 ›]: 긴급 탭 · 넘어온 토마토 + 정기 발주까지 버티는 바질도 [부족] · 체크 · [긴급] 문자', (tester) async {
       final s = demoState();
@@ -104,7 +104,8 @@ void main() {
       expect(find.byKey(const ValueKey('qty-basil')), findsOneWidget);
       expect(find.byKey(const ValueKey('qty-onion')), findsNothing);
       final msg = message(tester);
-      expect(msg, startsWith('[긴급]'));
+      expect(msg, contains('긴급입고 요청드립니다.')); // 12/13: 긴급 발주 새 양식
+      expect(msg, endsWith('발주 가능한지요?'));
       expect(msg, contains('- 완숙토마토'));
       expect(msg, contains('- 바질'));
       expect(msg, isNot(contains('- 양파')));
@@ -144,7 +145,8 @@ void main() {
       await tester.pump();
       expect(find.text('양파'), findsOneWidget);
       final msg = message(tester);
-      expect(msg, startsWith('[긴급]'));
+      expect(msg, contains('긴급입고 요청드립니다.')); // 12/13: 긴급 발주 새 양식
+      expect(msg, endsWith('발주 가능한지요?'));
       expect(msg, contains('- 완숙토마토'));
       expect(msg, isNot(contains('- 양파')));
 
@@ -227,7 +229,7 @@ void main() {
       expect(find.text('다온축산 육류 정기 발주'), findsOneWidget);
       expect(find.text('거래처'), findsNothing);
       expect(find.widgetWithText(TextField, '2000'), findsOneWidget);
-      expect(message(tester), isNot(startsWith('[긴급]')));
+      expect(message(tester), isNot(contains('긴급입고')));
       expect(message(tester), contains('- 베이컨 2,000g'));
     });
 

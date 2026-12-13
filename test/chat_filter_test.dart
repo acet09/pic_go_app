@@ -30,6 +30,19 @@ void main() {
       }
     });
 
+    // 12/13: 등록 안 된 이름을 물으면 전체 품목을 늘어놓지 않음
+    test('재고 질문에서 이름만 뽑기 · 등록 안 된 품목 안내', () {
+      expect(AppState.chatSubject('김치찌개 재고'), '김치찌개');
+      expect(AppState.chatSubject('김치찌개는 몇 개 남았어?'), '김치찌개');
+      expect(AppState.chatSubject('떡볶이재고 알려줘'), '떡볶이');
+      for (final q in ['재고 현황 알려줘', '전체 재고', '지금 재고 몇개 남았어?', '품목 몇 개야', '재고 충분해?', '남은 재료 뭐 있어', '재고 어때?']) {
+        expect(AppState.chatSubject(q), '', reason: q);
+      }
+      expect(AppState.unregisteredReply('김치찌개'), startsWith("'김치찌개'는 등록되지 않은 품목이라"));
+      expect(AppState.unregisteredReply('된장국'), startsWith("'된장국'은 등록되지 않은 품목이라"));
+      expect(AppState.unregisteredReply(''), startsWith('등록되지 않은 품목이라'));
+    });
+
     test('재고와 관련 없는 질문은 거름', () {
       final s = demoState();
       for (final q in [

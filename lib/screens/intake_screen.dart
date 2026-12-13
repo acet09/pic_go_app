@@ -10,6 +10,7 @@ import '../state/app_state.dart';
 import '../theme/app_colors.dart';
 import '../widgets/app_icon.dart';
 import '../widgets/common.dart';
+import '../widgets/delivery_confirm_sheet.dart';
 import '../widgets/form_parts.dart';
 import '../widgets/image_pick.dart';
 import '../widgets/live_camera.dart';
@@ -478,11 +479,38 @@ class _WaitingList extends StatelessWidget {
           for (final e in list)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Row(children: [
-                Expanded(child: Text(e.supplier, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700))),
-                Text([if (e.invoiceNo.isNotEmpty) e.invoiceNo, if (e.summary.isNotEmpty) e.summary].join(' · '),
-                    style: const TextStyle(fontSize: 11.5, color: AppColors.muted)),
-                if (onStart != null && e.lines.isNotEmpty) ...[
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                // 12/13: 정기·긴급 뱃지 · 거래처 · 확인 전/입고일
+                Row(children: [
+                  if (AppState.deliveryKindText(e).isNotEmpty) ...[DeliveryKindBadge(e), const SizedBox(width: 6)],
+                  Expanded(child: Text(e.supplier, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700))),
+                  Text(_when(e),
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: e.confirmed ? AppColors.warn : AppColors.muted)),
+                ]),
+                const SizedBox(height: 4),
+                Row(children: [
+                Expanded(
+                  child: Text(
+                      [
+                        if (e.planName.isNotEmpty && e.planName != '정기 발주') e.planName,
+                        if (e.invoiceNo.isNotEmpty) e.invoiceNo,
+                        if (e.summary.isNotEmpty) e.summary,
+                      ].join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11.5, color: AppColors.muted)),
+                ),
+                if (!e.confirmed) ...[
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    height: 32,
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12), textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                      onPressed: () => showDeliveryConfirmSheet(context, e),
+                      child: const Text('확인됨'),
+                    ),
+                  ),
+                ] else if (onStart != null && e.lines.isNotEmpty) ...[
                   const SizedBox(width: 8),
                   SizedBox(
                     height: 32,
@@ -493,10 +521,19 @@ class _WaitingList extends StatelessWidget {
                     ),
                   ),
                 ],
+                ]),
               ]),
             ),
         ]),
       );
+
+  /// 오른쪽 위 글자: 거래처 확인 전 / 오늘 / 12/15
+  static String _when(ExpectedDelivery e) {
+    if (!e.confirmed) return '확인 전';
+    if (e.date == AppState.ymd(DateTime.now())) return '오늘';
+    final p = e.date.split('-');
+    return p.length == 3 ? '${int.tryParse(p[1]) ?? p[1]}/${int.tryParse(p[2]) ?? p[2]}' : '';
+  }
 }
 
 /// 주문대로 입고: 명세표를 찍어 품목별 매입 단가를 읽고, 지난번보다 바뀐 품목·주문에 없는 청구를 알려 줌
