@@ -64,6 +64,8 @@ class StoreRepository {
   CollectionReference<Map<String, dynamic>> get _intakes => _user.collection('입고기록');
   CollectionReference<Map<String, dynamic>> get _restocks => _user.collection('재입고요청');
   CollectionReference<Map<String, dynamic>> get _settles => _user.collection('마감이력'); // 예전 토스 마감 기록 (초기화 때 지우기만)
+  // 12/13: 시연 데이터의 지난 재고이력을 [demoPackSize]건씩 묶은 문서 (한 건씩 쓰면 Firebase 하루 쓰기 한도 2만 건을 금방 씀)
+  CollectionReference<Map<String, dynamic>> get _demoPacks => _user.collection('시연기록');
   CollectionReference<Map<String, dynamic>> get _orders => _user.collection('주문');
 
   /// 옵션명을 문서 이름으로 쓸 수 있게 ('/' 는 문서 경로 구분자라 바꿈)
@@ -143,7 +145,7 @@ class StoreRepository {
 
   /// 기록 컬렉션(재고이력·입고기록·재입고요청·마감이력) 모두 지우기 — 문서가 많을 수 있어 400개씩 나눠 지움
   Future<void> clearRecords() async {
-    for (final col in [_history, _intakes, _restocks, _settles]) {
+    for (final col in [_history, _intakes, _restocks, _settles, _demoPacks]) {
       final docs = (await col.get()).docs;
       for (var i = 0; i < docs.length; i += 400) {
         final batch = _db.batch();
@@ -258,12 +260,7 @@ class StoreRepository {
       channel: (m['채널'] ?? '홀') as String,
       lines: [
         for (final x in (m['품목'] as List?) ?? const [])
-          if (x is Map)
-            PosOrderLine(
-              menuId: (x['메뉴ID'] ?? '').toString(),
-              menuName: (x['메뉴명'] ?? '').toString(),
-              qty: x['수량'] is num ? (x['수량'] as num).toInt() : 0,
-            ),
+          if (x is Map) PosOrderLine.fromMap(x), // 12/13: 재료변경도 읽음
       ],
       time: (m['주문일시'] as Timestamp?)?.toDate() ?? DateTime.now(),
     );
@@ -295,12 +292,13 @@ class StoreRepository {
   // ---------------- 기록 (재고이력 · 입고기록 · 재입고요청) ----------------
 
   /// 시연 데이터의 지난 기록을 한꺼번에 저장 (400개씩 나눠 저장)
+  /// 12/13: 재고이력은 [demoPackSize]건씩 묶어 '시연기록' 문서에 (1,700여 건 → 문서 5개). 입고기록은 그대로 한 건씩
   Future<void> addRecords({
     List<HistoryEntry> history = const [],
     List<IntakeRecord> intakes = const [],
   }) async {
     final writes = <(DocumentReference<Map<String, dynamic>>, Map<String, dynamic>)>[
-      for (final h in history) (_history.doc(), _historyTo(h)),
+      for (final (i, pack) in packHistory(history).indexed) (_demoPacks.doc('재고이력_$i'), pack),
       for (final r in intakes) (_intakes.doc(), _intakeTo(r)),
     ];
     for (var i = 0; i < writes.length; i += 400) {
@@ -323,20 +321,53 @@ class StoreRepository {
         '일시': Timestamp.fromDate(h.time),
       };
 
-  /// 최근 재고 변동 [limit]건 (최신순)
-  Future<List<HistoryEntry>> loadHistory({int limit = 600}) async {
-    final q = await _history.orderBy('일시', descending: true).limit(limit).get();
+  static HistoryEntry _historyFrom(Map m) => HistoryEntry(
+        itemId: (m['품목ID'] ?? '') as String,
+        delta: _num(m['변동수량']),
+        after: _num(m['변동후재고']),
+        reason: (m['사유'] ?? '') as String,
+        kind: (m['구분'] ?? '') as String,
+        time: (m['일시'] as Timestamp?)?.toDate() ?? DateTime.now(),
+      );
+
+  /// 시연 기록 묶음 한 문서의 크기 (400건 ≈ 100KB, 문서 한도 1MB보다 한참 작음)
+  static const demoPackSize = 400;
+
+  /// 12/13: 재고이력 여러 건 → '시연기록' 문서 내용들 ([demoPackSize]건씩)
+  @visibleForTesting
+  static List<Map<String, dynamic>> packHistory(List<HistoryEntry> list) => [
+        for (var i = 0; i < list.length; i += demoPackSize)
+          {
+            '종류': '재고이력',
+            '기록': [for (final h in list.skip(i).take(demoPackSize)) _historyTo(h)],
+          },
+      ];
+
+  /// '시연기록' 문서 하나 → 재고이력 목록
+  @visibleForTesting
+  static List<HistoryEntry> unpackHistory(Map<String, dynamic>? m) {
+    final raw = m?['기록'];
     return [
-      for (final d in q.docs)
-        HistoryEntry(
-          itemId: (d.data()['품목ID'] ?? '') as String,
-          delta: _num(d.data()['변동수량']),
-          after: _num(d.data()['변동후재고']),
-          reason: (d.data()['사유'] ?? '') as String,
-          kind: (d.data()['구분'] ?? '') as String,
-          time: (d.data()['일시'] as Timestamp?)?.toDate() ?? DateTime.now(),
-        ),
+      for (final x in raw is List ? raw : const [])
+        if (x is Map) _historyFrom(x),
     ];
+  }
+
+  /// 최근 재고 변동 [limit]건 (최신순). 12/13: 시연 기록 묶음도 함께 읽어 날짜순으로 합침
+  Future<List<HistoryEntry>> loadHistory({int limit = 600}) async {
+    final res = await Future.wait([
+      _history.orderBy('일시', descending: true).limit(limit).get(),
+      _demoPacks.get(),
+    ]);
+    return mergeHistory([for (final d in res[0].docs) _historyFrom(d.data())], [for (final d in res[1].docs) ...unpackHistory(d.data())], limit);
+  }
+
+  /// 따로 저장한 재고이력과 시연 기록 묶음을 합쳐 최신순 [limit]건
+  @visibleForTesting
+  static List<HistoryEntry> mergeHistory(List<HistoryEntry> saved, List<HistoryEntry> packed, int limit) {
+    if (packed.isEmpty) return saved; // 묶음이 없으면 예전과 같음
+    final all = [...saved, ...packed]..sort((a, b) => b.time.compareTo(a.time));
+    return all.length > limit ? all.sublist(0, limit) : all;
   }
 
   Future<void> addIntake(IntakeRecord r) => _intakes.doc().set(_intakeTo(r));

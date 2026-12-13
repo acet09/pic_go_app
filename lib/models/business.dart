@@ -277,8 +277,40 @@ class PosOrder {
 
 /// 주문 품목 한 줄
 class PosOrderLine {
-  const PosOrderLine({required this.menuId, required this.menuName, required this.qty});
+  const PosOrderLine({required this.menuId, required this.menuName, required this.qty, this.changes = const []});
   final String menuId;
   final String menuName;
   final int qty;
+
+  /// 12/13: 손님 요청 재료 증감 (메뉴 1개 기준). 없으면 레시피 그대로
+  final List<PosIngredientChange> changes;
+
+  /// Firestore 주문 문서의 '품목' 한 줄. 재료 조절 화면은 주문 HTML이 만들고 앱은 아래 모양만 읽음:
+  /// {"메뉴ID":"m1","메뉴명":"토마토 샐러드","수량":1,
+  ///  "재료변경":[{"품목ID":"tomato","품목명":"완숙토마토","증감":1,"단위":"개"},{"품목ID":"onion","품목명":"양파","증감":-50,"단위":"g"}]}
+  factory PosOrderLine.fromMap(Map x) => PosOrderLine(
+        menuId: (x['메뉴ID'] ?? '').toString(),
+        menuName: (x['메뉴명'] ?? '').toString(),
+        qty: x['수량'] is num ? (x['수량'] as num).toInt() : 0,
+        changes: [
+          for (final c in (x['재료변경'] is List ? x['재료변경'] as List : const []))
+            if (c is Map)
+              PosIngredientChange(
+                itemId: (c['품목ID'] ?? '').toString(),
+                itemName: (c['품목명'] ?? '').toString(),
+                delta: c['증감'] is num ? (c['증감'] as num).toDouble() : double.tryParse('${c['증감']}') ?? 0,
+                unit: (c['단위'] ?? '').toString().trim(),
+              ),
+        ],
+      );
+}
+
+/// 12/13: 주문 한 줄의 재료 증감 하나 (메뉴 1개 기준). [delta] +면 더 넣음, −면 덜 넣음 (레시피 양보다 많이 빼면 빼기)
+/// [unit]이 비면 레시피 단위 (레시피에 없는 재료는 품목 재고 단위)
+class PosIngredientChange {
+  const PosIngredientChange({this.itemId = '', this.itemName = '', required this.delta, this.unit = ''});
+  final String itemId;
+  final String itemName;
+  final double delta;
+  final String unit;
 }

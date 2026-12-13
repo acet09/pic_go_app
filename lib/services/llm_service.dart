@@ -4,6 +4,8 @@ import 'package:firebase_ai/firebase_ai.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'gemini_rest.dart';
+
 /// AI 비서 상태
 enum LlmStatus {
   checking, // 연결할 모델을 고르는 중
@@ -16,6 +18,7 @@ enum LlmStatus {
 /// - 모델 자동 선택: [candidates] 를 앞에서부터 짧게 시험해서 처음 답한 모델을 쓴다 (기기에 기억).
 ///   새 모델이 나오면 [candidates] 맨 앞에 이름만 추가하면 된다. 쓰던 모델이 없어지면 자동으로 다시 고른다.
 /// - API 키는 앱에 넣지 않는다. Firebase 콘솔 → AI Logic 에서 'Gemini Developer API'를 켜면 Firebase가 대신 호출한다.
+///   (12/13: Firebase 하루 한도를 다 쓰면 팀원 키로 직접 부르는 대체 경로 [GeminiRest]. 팀원 키를 넣고 빌드했을 때만)
 /// - 숫자는 모델이 추측하지 않고, 앱이 넘겨준 [매장 데이터]에 있는 값만 쓴다 (AppState가 답의 숫자를 다시 검사).
 /// - 데이터를 바꾸는 일은 하지 않는다 (조회형 답변만). 레시피·옵션 변경은 앱이 [적용] 버튼으로 사장님 확인을 받는다.
 /// - 질문할 때 매장 데이터 요약(품목·재고·판매 수량)이 Google 서버로 전송된다. 거래처 연락처·회원 정보는 보내지 않는다.
@@ -79,6 +82,29 @@ class LlmService extends ChangeNotifier {
         generationConfig: GenerationConfig(temperature: 0.2, maxOutputTokens: 2048),
       );
 
+  /// 12/13: Firebase 한도를 다 써서 팀원 키 경로로 바꿨는지 (한 번 바꾸면 앱을 끌 때까지 팀원 키)
+  bool _useRest = false;
+
+  /// Firebase 오류가 팀원 키로 다시 보낼 오류인지: 팀원 키가 있고 한도 초과일 때만 (키가 없으면 지금과 똑같이 실패)
+  @visibleForTesting
+  static bool shouldUseFallback(Object e, {bool? hasKey}) => (hasKey ?? GeminiRest.hasKey) && GeminiRest.isQuota(e);
+
+  /// 모델 하나에 묻기: 평소엔 Firebase, 한도 초과면 같은 요청을 팀원 키로. [photo] 사진 읽기 설정(빠른 모델)
+  /// 부르는 쪽의 .timeout 안에서 다시 보내므로 제한 시간(사진 8초)은 그대로
+  Future<String> _ask(String id, List<Part> parts, {bool photo = false, GenerativeModel? model}) async {
+    if (!_useRest) {
+      try {
+        final m = model ?? (photo ? _photoBuilt[id] ??= FirebaseAI.googleAI().generativeModel(model: id, generationConfig: _photoConfig) : _build(id));
+        return (await m.generateContent([Content.multi(parts)])).text ?? '';
+      } catch (e) {
+        if (!shouldUseFallback(e)) rethrow;
+        _useRest = true;
+        debugPrint('Gemini 한도 초과 → 팀원 키로 다시 보냄 ($id)');
+      }
+    }
+    return GeminiRest.generate(id, parts, temperature: photo ? 0.1 : 0.2, maxOutputTokens: photo ? 1024 : 2048);
+  }
+
   void _use(String id) {
     _modelId = id;
     _model = _build(id);
@@ -95,10 +121,8 @@ class LlmService extends ChangeNotifier {
           for (final id in candidates)
             () async {
               try {
-                final r = await _build(id)
-                    .generateContent([Content.text('연결 확인입니다. "확인" 한 단어로만 답하세요.')])
-                    .timeout(const Duration(seconds: 15));
-                return (r.text ?? '').trim().isNotEmpty;
+                final r = await _ask(id, [TextPart('연결 확인입니다. "확인" 한 단어로만 답하세요.')]).timeout(const Duration(seconds: 15));
+                return r.trim().isNotEmpty;
               } catch (e) {
                 errors[id] = e;
                 debugPrint('Gemini 모델 $id 사용 불가: $e');
@@ -136,6 +160,11 @@ class LlmService extends ChangeNotifier {
     if (e == null) return 'AI 모델을 찾지 못했어요. [다시 연결]을 눌러 주세요.';
     if (e is TimeoutException) return 'AI가 제때 답하지 않았어요. 잠시 후 [다시 연결]을 눌러 주세요.';
     if (_looksOffline(e)) return '인터넷에 연결되지 않아 AI를 쓸 수 없어요. 연결 후 [다시 연결]을 눌러 주세요.';
+    if (e is GeminiRestException) {
+      // 팀원 키 경로 (12/13)
+      if (GeminiRest.isQuota(e)) return '팀원 키의 오늘 AI 사용량도 다 썼어요. 한국 시간 오후 5시가 지나면 다시 쓸 수 있어요.';
+      if (e.code == 400 || e.code == 401 || e.code == 403) return '팀원 제미나이 키로 연결하지 못했어요. gemini_key.json에 넣은 키를 확인해 주세요. (${e.code})';
+    }
     if (RegExp(r'app.?check|attestation', caseSensitive: false).hasMatch(t)) {
       return 'Firebase App Check 때문에 막혔어요. 콘솔 → 보안 → App Check → API에서 AI Logic 강제 적용을 끄거나 디버그 토큰을 등록해 주세요.';
     }
@@ -218,9 +247,8 @@ $text''';
       final left = timeout - sw.elapsed;
       if (left <= const Duration(milliseconds: 300)) break;
       try {
-        final model = _photoBuilt[id] ??= FirebaseAI.googleAI().generativeModel(model: id, generationConfig: _photoConfig);
-        final r = await model.generateContent([Content.multi(parts)]).timeout(left);
-        var text = _clean(r.text ?? '');
+        final r = await _ask(id, parts, photo: true).timeout(left);
+        var text = _clean(r);
         if (text.length > maxChars) text = text.substring(0, maxChars);
         if (text.isNotEmpty) return text;
       } on TimeoutException {
@@ -280,15 +308,15 @@ ${names.join(', ')}''');
   Future<String?> _generateParts(List<Part> parts, {required int maxChars, required Duration timeout, bool retried = false}) async {
     final sw = Stopwatch()..start();
     if (_model == null && _selecting != null) await _selecting;
-    final model = _model;
-    if (model == null || busy) return null;
+    final model = _model, id = _modelId;
+    if (model == null || id == null || busy) return null;
     busy = true;
     notifyListeners();
     try {
       final left = timeout - sw.elapsed;
       if (left <= Duration.zero) return null;
-      final r = await model.generateContent([Content.multi(parts)]).timeout(left);
-      var text = _clean(r.text ?? '');
+      final r = await _ask(id, parts, model: model).timeout(left);
+      var text = _clean(r);
       if (text.length > maxChars) text = text.substring(0, maxChars);
       return text.isEmpty ? null : text;
     } catch (e) {

@@ -4,12 +4,12 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../models/business.dart';
 import '../models/item.dart';
+import '../services/sms_service.dart';
 import '../state/app_state.dart';
 import '../theme/app_colors.dart';
 import '../widgets/common.dart';
 import '../widgets/form_parts.dart';
 import '../widgets/qty_stepper.dart';
-import 'market_screen.dart';
 import 'settings_screen.dart' show SubPage, SuppliersScreen;
 
 /// 발주하기 (홈 거래처 탭 · 빠른 메뉴 · AI 비서): 버튼 두 개만 (12/12)
@@ -75,7 +75,7 @@ class _ChooserButton extends StatelessWidget {
   );
 }
 
-/// 발주 문자 화면: 문자 초안 → [발주 문자 보내기] (앱이 직접 보내지 않음) → 입고 예정으로 저장.
+/// 발주 문자 화면: 문자 초안 → [발주 문자 보내기] (12/13: 안드로이드는 앱 안에서 바로 보냄, 안 되면 문자 앱) → 입고 예정으로 저장.
 /// 물건이 오면 입고 화면에서 [주문대로 입고] 한 번으로 끝난다.
 /// 12/12 다시 짬: 보통은 [긴급 발주] 화면 (발주하기 › 긴급 발주 · 홈 '발주일 전에 떨어져요' 카드)
 ///  · 고른 거래처 품목이 전부 나옴. 다음 정기 발주일 전에 떨어지는 품목 · 정기 발주에 없는 부족 품목 맨 위,
@@ -83,8 +83,8 @@ class _ChooserButton extends StatelessWidget {
 ///    (알림·홈 카드에서 넘어온 품목도 체크). 나머지 품목은 체크 없이 (문자 맨 앞에 [긴급])
 ///  · 모자란 품목이 없어도 품목을 체크하거나 문자를 직접 써서 보낼 수 있음 (품목 없이 보내면 입고 예정에는 안 남음)
 /// 정기 발주일 알림으로 열면(planId) 그 정기 발주의 품목 · 정한 수량으로 (부족한 품목만 체크)
-/// 품목 이름 아래 ▼19% · ▲14% = 가락시장 시세가 1주 전보다 내림/오름 (12/12 밤: 아래 '시세 흐름' 카드 대신 글자만,
-/// 누르면 도매 시세 화면의 시세 흐름 그래프로). 분류(농산물 2/5)는 접고 펼 수 있음 — 처음엔 체크된 품목이 있는 분류만 펼침.
+/// 12/13: 품목 이름 아래 시세 글자(▲▼%)는 뺌 — 시세는 도매 시세 화면에서만.
+/// 분류(농산물 2/5)는 접고 펼 수 있음 — 처음엔 체크된 품목이 있는 분류만 펼침.
 /// 사실만 보여 주고 판단은 사장님.
 class RestockScreen extends StatefulWidget {
   const RestockScreen({super.key, this.backLabel = '홈', this.supplierId, this.itemIds, this.urgent = false, this.planId});
@@ -115,6 +115,7 @@ class _RestockScreenState extends State<RestockScreen> {
   final Map<String, TextEditingController> _qty = {}; // 품목ID → 요청 수량
   final _message = TextEditingController();
   bool _edited = false; // 문자 내용을 직접 고쳤으면 자동으로 덮어쓰지 않음
+  bool _sending = false; // 문자 바로 보내는 중 (버튼 두 번 눌림 막기)
   Set<String>? _preset; // 알림·홈 카드에서 넘어온 품목 (거래처를 바꾸면 버림)
 
   @override
@@ -124,10 +125,6 @@ class _RestockScreenState extends State<RestockScreen> {
     _preset = widget.itemIds?.toSet();
     _pickStart(s);
     _resetLines(s);
-    // 품목 옆 시세 글자용 (예전에는 아래 시세 카드가 불러옴)
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) context.read<AppState>().loadMarket();
-    });
   }
 
   /// 처음 열 거래처: 넘어온 거래처(정기 발주일 알림이면 그 정기 발주까지) →
@@ -228,21 +225,48 @@ class _RestockScreenState extends State<RestockScreen> {
       return;
     }
     final phone = _digits(sup?.phone ?? '');
+    final text = _message.text;
+    // 12/13: 문자 앱을 열지 않고 앱 안에서 바로 보냄 (안드로이드, 처음 한 번 문자 권한 허용). 못 보내면 아래처럼 문자 앱
+    var direct = SmsResult.unsupported;
+    if (phone.isNotEmpty && SmsService.canSendDirect) {
+      if (_sending) return;
+      setState(() => _sending = true);
+      direct = await SmsService.send(phone, text);
+      if (!mounted) return;
+      setState(() => _sending = false);
+      if (direct == SmsResult.sent || direct == SmsResult.pending) {
+        final name = sup?.name ?? '거래처';
+        final late = direct == SmsResult.pending ? ' (전송 확인이 늦어요. 문자 앱에서 확인해 주세요)' : '';
+        if (lines.isEmpty) {
+          toast(context, '$name에 문자를 보냈어요.$late 고른 품목이 없어서 입고 예정에는 안 남아요.');
+          return;
+        }
+        s.saveRestock(sup, lines, text);
+        s.addOrder(sup, lines);
+        toast(context, '$name에 발주 문자를 보냈어요.$late 물건이 오면 [주문대로 입고]를 누르세요.');
+        return;
+      }
+    }
     // sms: 주소는 query에 직접 인코딩 (공백이 +로 바뀌는 문제 방지)
-    final uri = Uri(scheme: 'sms', path: phone, query: 'body=${Uri.encodeComponent(_message.text)}');
+    final uri = Uri(scheme: 'sms', path: phone, query: 'body=${Uri.encodeComponent(text)}');
     final ok = await launchUrl(uri);
     if (!mounted) return;
     if (!ok) {
       toast(context, '문자 앱을 열지 못했어요. 문자 내용을 길게 눌러 복사해 주세요.');
       return;
     }
+    final why = direct == SmsResult.denied
+        ? '문자 권한이 없어서 '
+        : direct == SmsResult.failed
+            ? '문자를 바로 보내지 못해서 '
+            : '';
     if (lines.isEmpty) {
-      toast(context, '문자 앱을 열었어요. 보내 주세요. (고른 품목이 없어서 입고 예정에는 안 남아요)');
+      toast(context, '$why문자 앱을 열었어요. 보내 주세요. (고른 품목이 없어서 입고 예정에는 안 남아요)');
       return;
     }
-    s.saveRestock(sup, lines, _message.text);
+    s.saveRestock(sup, lines, text);
     s.addOrder(sup, lines);
-    toast(context, '문자 앱을 열었어요. 보내 주세요. 물건이 오면 입고 화면에서 [주문대로 입고]를 누르면 돼요.');
+    toast(context, '$why문자 앱을 열었어요. 보내 주세요. 물건이 오면 입고 화면에서 [주문대로 입고]를 누르면 돼요.');
   }
 
   /// 전화로 주문했거나 문자 앱이 없을 때: 발주 내용만 입고 예정으로 저장
@@ -261,32 +285,6 @@ class _RestockScreenState extends State<RestockScreen> {
   /// 안전재고보다 적은 품목 → 빨간 [부족] · 처음부터 체크
   /// (긴급: 발주일 전 소진 · 정기 발주에 없음 · 정기 발주 날까지 버팀(12/12 밤 추가) / 정기 알림: 안전재고 아래)
   static bool _short(_Row r) => r.kind == 'runout' || r.kind == 'outside' || r.kind == 'wait' || r.kind == 'low';
-
-  /// 1주 전보다 시세가 오르내린 비율(%) — 일별 시세, 없으면 예전 도매 시세. 시세가 없는 품목(가공식품 등)은 null
-  static double? _weekPct(AppState s, Item x) => s.trendOf(x)?.weekPct ?? s.marketOf(x)?.weekPct;
-
-  /// 품목 이름 아래 시세 글자: ▼19%(초록) · ▲14%(빨강) · 0%(회색).
-  /// 누르면 도매 시세 화면 (그 품목의 시세 흐름 그래프가 맨 위) — 줄 체크와 따로 눌림
-  Widget _pctTag(Item x, double pct) {
-    final n = pct.round();
-    final (text, color) = n > 0
-        ? ('▲$n%', AppColors.red)
-        : n < 0
-            ? ('▼${-n}%', const Color(0xFF239C76))
-            : ('0%', AppColors.muted);
-    return InkWell(
-      key: ValueKey('pct-${x.id}'),
-      borderRadius: BorderRadius.circular(6),
-      onTap: () => Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => MarketScreen(backLabel: _plan == null ? '긴급 발주' : '정기 발주', focusItemId: x.id)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-        child: Text(text, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: color)),
-      ),
-    );
-  }
 
   static String _category(Item x) => x.category.trim().isEmpty ? '기타' : x.category.trim();
 
@@ -351,8 +349,8 @@ class _RestockScreenState extends State<RestockScreen> {
     );
   }
 
-  /// 품목 한 줄: 체크 · 이름(한 줄, 길면 …) / 그 아래 작은 줄 [부족] ▼19% · 체크한 품목만 [−] 수량 [+]
-  /// (12/12: 재고·평소 글자는 뺌 / 12/12 밤: 시세 글자 추가, 이름이 잘려서 배지·시세는 아래 줄로)
+  /// 품목 한 줄: 체크 · 이름(한 줄, 길면 …) / 그 아래 작은 줄 [부족] · 체크한 품목만 [−] 수량 [+]
+  /// (12/12: 재고·평소 글자는 뺌 / 12/12 밤: 시세 글자 추가 / 12/13: 시세 글자 다시 뺌, 사용자 요청)
   Widget _itemRow(AppState s, _Row r) {
     final x = r.item;
     final on = _checked[x.id] ?? false;
@@ -361,7 +359,6 @@ class _RestockScreenState extends State<RestockScreen> {
       _rebuildMessage(s);
     });
     const nameStyle = TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: AppColors.ink);
-    final pct = _weekPct(s, x);
     return InkWell(
       onTap: toggle,
       child: Padding(
@@ -377,20 +374,14 @@ class _RestockScreenState extends State<RestockScreen> {
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
                 Text(x.name, style: nameStyle, maxLines: 1, overflow: TextOverflow.ellipsis),
-                if (_short(r) || pct != null)
+                if (_short(r))
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
-                    child: Row(children: [
-                      if (_short(r)) ...[
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                          decoration: BoxDecoration(color: AppColors.redBg, borderRadius: BorderRadius.circular(6)),
-                          child: const Text('부족', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppColors.red)),
-                        ),
-                        const SizedBox(width: 2),
-                      ],
-                      if (pct != null) _pctTag(x, pct),
-                    ]),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(color: AppColors.redBg, borderRadius: BorderRadius.circular(6)),
+                      child: const Text('부족', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppColors.red)),
+                    ),
                   ),
               ]),
             ),
@@ -476,7 +467,7 @@ class _RestockScreenState extends State<RestockScreen> {
                 ),
               ),
             const SizedBox(height: 10),
-            AppButton(label: '발주 문자 보내기', full: true, onPressed: () => _openSms(s)),
+            AppButton(label: _sending ? '문자 보내는 중…' : '발주 문자 보내기', full: true, onPressed: _sending ? null : () => _openSms(s)),
             const SizedBox(height: 8),
             AppButton(label: '문자 없이 발주 기록만 (전화 주문)', secondary: true, full: true, onPressed: () => _recordOnly(s)),
           ],

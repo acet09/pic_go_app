@@ -150,7 +150,7 @@ class DuplicateInvoiceDialog extends StatelessWidget {
 Future<void> openInvoiceAutoResult(BuildContext context, InvoiceOcrResult ocr, InvoiceAutoResult result, {String? photo}) =>
     Navigator.push(context, MaterialPageRoute(builder: (_) => InvoiceAutoResultScreen(ocr: ocr, result: result, photo: photo)));
 
-/// 명세서로 한 번에 등록한 결과 (12/12 간소화): 찍은 명세서 보기 · 거래처 · 재고에 넣을 품목(받은 양·단위를 바로 고치고 X로 빼기)
+/// 명세서로 한 번에 등록한 결과 (12/12 간소화): 찍은 명세서 보기 · 거래처 · 재고에 넣을 품목(받은 양·단위를 바로 고치고 0에서 휴지통으로 빼기)
 /// · 확인이 필요해서 등록 안 한 줄. [확인 완료]를 누르면 받은 양이 바로 재고에 들어감 (입고 탭을 거치지 않음)
 class InvoiceAutoResultScreen extends StatefulWidget {
   const InvoiceAutoResultScreen({super.key, required this.ocr, required this.result, this.photo});
@@ -228,7 +228,7 @@ class _InvoiceAutoResultScreenState extends State<InvoiceAutoResultScreen> {
         ),
       );
 
-  /// [X]: 새로 등록한 품목은 등록을 지우고, 있던 품목은 이번 재고에서만 뺌
+  /// 휴지통(받은 양 0에서 [−] 자리): 새로 등록한 품목은 등록을 지우고, 있던 품목은 이번 재고에서만 뺌
   void _removeRow(Item x) {
     if (_existingIds.contains(x.id)) {
       setState(() => _existingIds.remove(x.id));
@@ -526,9 +526,9 @@ class _InvoiceAutoResultScreenState extends State<InvoiceAutoResultScreen> {
       ),
       const SizedBox(height: 10),
 
-      // 재고에 넣을 품목: 받은 양·단위를 바로 고치고, X로 빼기. 이름을 누르면 품목 정보 고치기
+      // 재고에 넣을 품목: 받은 양·단위를 바로 고치고, 0에서 휴지통으로 빼기. 이름을 누르면 품목 정보 고치기
       AppCard(
-        padding: const EdgeInsets.fromLTRB(16, 13, 6, 6),
+        padding: const EdgeInsets.fromLTRB(16, 13, 12, 6),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           _Label(rows.isEmpty ? '재고에 넣을 품목 없음' : '재고에 넣을 품목 ${rows.length}개'),
           const SizedBox(height: 4),
@@ -644,17 +644,10 @@ class _InvoiceAutoResultScreenState extends State<InvoiceAutoResultScreen> {
           onMinus: () => _setAmount(x, n - _step(unit, n) < 0 ? 0 : n - _step(unit, n)),
           onPlus: () => _setAmount(x, n + _step(unit, n)),
           onTapValue: () => _typeAmount(x),
+          onRemove: () => _removeRow(x), // 0에서 휴지통 (12/13, ✕ 버튼 없앰)
         ),
         const SizedBox(width: 5),
         UnitPicker(unit: unit, options: AppState.amountUnitsFor(x, isNew: isNew), onChanged: (u) => _setUnit(x, u)),
-        IconButton(
-          onPressed: () => _removeRow(x),
-          tooltip: '빼기',
-          icon: const Icon(Icons.close_rounded, size: 18, color: AppColors.navInactive),
-          visualDensity: VisualDensity.compact,
-          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-          padding: EdgeInsets.zero,
-        ),
       ]),
     );
   }
@@ -755,33 +748,38 @@ class InvoicePhotoViewer extends StatelessWidget {
 
 /// 받은 양 [−] 숫자 [+] (숫자를 누르면 직접 입력)
 class AmountStepper extends StatelessWidget {
-  const AmountStepper({super.key, required this.value, required this.onMinus, required this.onPlus, required this.onTapValue});
+  const AmountStepper({super.key, required this.value, required this.onMinus, required this.onPlus, required this.onTapValue, this.onRemove});
   final double value;
   final VoidCallback onMinus;
   final VoidCallback onPlus;
   final VoidCallback onTapValue;
 
+  /// 12/13: 줄 끝 ✕ 대신, 받은 양이 0이면 [−] 자리가 빨간 휴지통 → 누르면 이 줄 빼기 (0은 '하나도 안 옴'으로 남길 수 있게 한 번 더 눌러야 뺌)
+  final VoidCallback? onRemove;
+
   @override
   Widget build(BuildContext context) {
-    Widget btn(IconData icon, String tip, VoidCallback onTap) => Tooltip(
+    // 12/13: 품명이 가려지지 않게 칸을 줄임 (버튼 28→22, 숫자 칸 46→34)
+    Widget btn(IconData icon, String tip, VoidCallback onTap, {Color color = AppColors.secondaryBtnFg}) => Tooltip(
           message: tip,
           child: InkWell(
             onTap: onTap,
-            child: SizedBox(width: 28, height: 32, child: Icon(icon, size: 16, color: AppColors.secondaryBtnFg)),
+            child: SizedBox(width: 22, height: 30, child: Icon(icon, size: 15, color: color)),
           ),
         );
+    final remove = onRemove != null && value <= 0;
     return Container(
-      height: 32,
+      height: 30,
       decoration: BoxDecoration(border: Border.all(color: AppColors.border), borderRadius: BorderRadius.circular(9)),
       clipBehavior: Clip.antiAlias,
       child: Row(mainAxisSize: MainAxisSize.min, children: [
-        btn(Icons.remove_rounded, '줄이기', onMinus),
+        remove ? btn(Icons.delete_outline_rounded, '빼기', onRemove!, color: AppColors.red) : btn(Icons.remove_rounded, '줄이기', onMinus),
         InkWell(
           onTap: onTapValue,
           child: Container(
-            constraints: const BoxConstraints(minWidth: 46), // 줄마다 칸이 같은 자리에 오게 (3자리까지 같은 폭)
-            height: 32,
-            padding: const EdgeInsets.symmetric(horizontal: 6),
+            constraints: const BoxConstraints(minWidth: 34), // 줄마다 칸이 같은 자리에 오게 (3자리까지 같은 폭)
+            height: 30,
+            padding: const EdgeInsets.symmetric(horizontal: 3),
             alignment: Alignment.center,
             decoration: const BoxDecoration(
               border: Border.symmetric(vertical: BorderSide(color: AppColors.border)),
@@ -808,8 +806,8 @@ class UnitPicker extends StatelessWidget {
     final empty = unit.isEmpty;
     const warn = Color(0xFFB27812);
     final chip = Container(
-      width: 54, // 줄마다 같은 폭 (kg·개·L 모두)
-      height: 32,
+      width: 44, // 줄마다 같은 폭 (kg·개·L 모두). 12/13: 54→44 (품명 자리 넓히기, '단위'·'박스' 두 글자까지)
+      height: 30,
       padding: EdgeInsets.only(left: 4, right: many ? 0 : 4),
       decoration: BoxDecoration(
         border: Border.all(color: empty ? const Color(0xFFF0B44C) : AppColors.border),
@@ -822,7 +820,7 @@ class UnitPicker extends StatelessWidget {
               overflow: TextOverflow.clip,
               style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: empty ? warn : AppColors.secondaryBtnFg)),
         ),
-        if (many) Icon(Icons.expand_more_rounded, size: 16, color: empty ? warn : AppColors.muted),
+        if (many) Icon(Icons.expand_more_rounded, size: 14, color: empty ? warn : AppColors.muted),
       ]),
     );
     if (!many) return chip;

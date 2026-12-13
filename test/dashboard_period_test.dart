@@ -81,7 +81,9 @@ void main() {
   testWidgets('주간: 요일별 그래프 3개 · 지난주와 비교 · 이 주 기록만', (tester) async {
     await pump(tester);
     await tapText(tester, '주간');
-    expect(label(tester), '12월 7일 ~ 13일');
+    // 12/13: 주간은 ‹ 날짜 › 줄 없이 달력에서만 고름 (달력 ‹ 달 ›과 겹쳐 헷갈림)
+    expect(find.byKey(const ValueKey('period-label')), findsNothing);
+    expect(find.text('2026년 12월'), findsOneWidget); // 달력 머리
     expect(find.text('요일별 입고 금액'), findsOneWidget);
     expect(find.text('요일별 빠진 재고'), findsOneWidget);
     expect(find.text('입고 vs 빠진 재고 추이'), findsOneWidget);

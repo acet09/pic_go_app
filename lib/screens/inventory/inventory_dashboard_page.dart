@@ -5,7 +5,8 @@
 //   · 당일: 빠진 재고 구성(판매·폐기·파손·추가소모) · 많이 쓴 품목
 //   · 주간: 요일별 입고 금액 막대, 빠진 재고 누적 막대, 입고 vs 빠진 재고 꺾은선
 //   · 월간: 주차별 입고·빠진 재고 막대 · 일별 추이 꺾은선 · 많이 쓴 품목
-//   · 아래 입·출고 기록도 고른 기간 것만
+//   · 아래 입·출고 기록도 고른 기간 것만 (12/13: 통계 기록에서는 판매·입고 탭으로 옮겨 showHistory: false)
+//   · 12/13: 주간은 ‹ 날짜 › 줄 없이 달력에서만 고름 (고른 주는 달력에 파랗게)
 // - 현재 재고 (검색, 카테고리 필터, 남은 양 막대) — 통계 기록 화면에서는 끄고 재고 목록에서 StockItemCard로 사용
 // - 입·출고 기록 표 (전체 / 입고 / 출고) — 6줄 높이 칸, 안에서 밀면 20줄씩 더 (12/13)
 //
@@ -73,11 +74,15 @@ class StockHistory {
     required this.left,
     required this.unitLabel,
     this.won = 0,
+    this.note = '',
   });
 
   final DateTime date;
   final FlowType type;
   final String name;
+
+  /// 이유 (주문번호·거래처·폐기 사유). 있으면 품목 아래에 작게 (12/13 통계 기록 판매·입고 탭)
+  final String note;
 
   /// 금액 (만원, 매입 단가 × 수량). 모르면 0 — '많이 쓴 품목' 순서에 씀
   final double won;
@@ -239,7 +244,11 @@ class InventoryDashboardPage extends StatefulWidget {
     this.showStock = true,
     this.extraSections = const [],
     this.onBack,
+    this.showHistory = true,
   });
+
+  /// 입·출고 기록 표 표시 (12/13: 통계 기록에서는 판매·입고 탭으로 옮겨서 끔)
+  final bool showHistory;
 
   /// 맨 위 제목 (통계 기록 화면에서는 '통계 기록')
   final String title;
@@ -496,8 +505,10 @@ class _InventoryDashboardPageState extends State<InventoryDashboardPage> {
               const SizedBox(height: 16),
               _stockSection(),
             ],
-            const SizedBox(height: 16),
-            _historySection(),
+            if (widget.showHistory) ...[
+              const SizedBox(height: 16),
+              _historySection(),
+            ],
             for (final w in widget.extraSections) ...[
               const SizedBox(height: 16),
               w,
@@ -747,6 +758,7 @@ class _InventoryDashboardPageState extends State<InventoryDashboardPage> {
             }),
           ),
           const SizedBox(height: 4),
+          if (_period != _Period.week) // 12/13: 주간은 아래 달력에서 고름 (‹ 날짜 › 줄과 달력 ‹ 달 ›이 겹쳐 헷갈림)
           Row(
             children: [
               IconButton(
@@ -773,8 +785,6 @@ class _InventoryDashboardPageState extends State<InventoryDashboardPage> {
           ),
           if (_period == _Period.week) ...[
             const SizedBox(height: 4),
-            const Divider(height: 1, color: _C.lineSoft),
-            const SizedBox(height: 6),
             _calendar(),
           ],
         ],
@@ -1073,9 +1083,13 @@ class InOutRow extends StatelessWidget {
             ),
             const SizedBox(width: 6),
             Flexible(
-              child: Text(h.name,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: _C.text)),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(h.name,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: _C.text)),
+                if (h.note.isNotEmpty)
+                  Text(h.note, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5, color: _C.sub)),
+              ]),
             ),
           ]),
         ),
@@ -1524,6 +1538,17 @@ class _Segmented<T> extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 12/13: 통계 기록 판매·입고 탭에서도 같은 모양 (회색 바탕 + 흰 선택)
+class DashSegmented<T> extends StatelessWidget {
+  const DashSegmented({super.key, required this.value, required this.options, required this.onChanged});
+  final T value;
+  final Map<T, String> options;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) => _Segmented<T>(value: value, options: options, onChanged: onChanged);
 }
 
 class _Pill extends StatelessWidget {

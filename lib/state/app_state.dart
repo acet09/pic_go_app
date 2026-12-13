@@ -74,9 +74,10 @@ class AppState extends ChangeNotifier {
   List<Supplier> suppliers = [];
 
   /// 시연 거래처: A 한빛식자재(농산물·식자재) · B 다온축산(축산·유제품). 시연 명세표 PDF(명세표_v3)와 같은 사업자번호
+  /// 전화는 12/14 시연에서 발주 문자가 실제로 가는지 보려고 둘 다 같은 번호 (시연 명세서 명세서_1214와 같음)
   static List<Supplier> defaultSuppliers() => [
-        Supplier(id: 'supA', name: '한빛식자재', phone: '010-0000-0000', businessType: '식자재 도매', bizNumber: '123-45-67890'),
-        Supplier(id: 'supB', name: '다온축산', phone: '010-0000-0001', businessType: '축산물·유제품 도매', bizNumber: '234-56-78901'),
+        Supplier(id: 'supA', name: '한빛식자재', phone: '010-4616-7155', businessType: '식자재 도매', bizNumber: '123-45-67890'),
+        Supplier(id: 'supB', name: '다온축산', phone: '010-4616-7155', businessType: '축산물·유제품 도매', bizNumber: '234-56-78901'),
       ];
   List<SaleMenu> menus = [];
 
@@ -362,10 +363,56 @@ class AppState extends ChangeNotifier {
     }, onError: (Object e) => debugPrint('POS 주문 받기 오류: $e'));
   }
 
+  /// 12/13: 웹 POS 주문 한 줄의 메뉴 1개당 차감량 (재고 단위). [changes] = 손님 요청 재료 증감 (주문 HTML이 보냄)
+  /// 레시피 양 + 증감 (0 아래로는 안 내려감 = 빼기) · 레시피에 없는 재료를 +로 보내면 추가 재료.
+  /// 품목은 ID → 이름(띄어쓰기 무시) 순으로 찾음. 문제는 [problems]에 넣음 (주문을 '재고부족'으로 돌려보냄)
+  /// note: "완숙토마토 +1개, 양파 빼기" (바꾼 게 없으면 ''. 사유의 ' · '는 메뉴 나눔이라 쉼표로)
+  @visibleForTesting
+  ({Map<String, double> need, String note}) posLineNeed(SaleMenu m, List<PosIngredientChange> changes, List<String> problems) {
+    final need = <String, double>{};
+    final units = <String, String>{}; // 품목ID → 레시피 단위 (증감 단위가 비었을 때)
+    for (final r in m.recipe) {
+      final item = itemById(r.itemId);
+      if (item == null) {
+        problems.add('${m.name}: 레시피 품목이 없어요');
+        continue;
+      }
+      final q = toStockUnit(item, r.qty, r.unit);
+      if (q == null) {
+        problems.add('${item.name}: ${r.unit} → ${item.unit} 환산 불가');
+        continue;
+      }
+      need[item.id] = (need[item.id] ?? 0) + q;
+      units[item.id] ??= r.unit;
+    }
+    final notes = <String>[];
+    for (final c in changes) {
+      if (c.delta == 0 || c.delta.isNaN) continue;
+      String key(String v) => v.replaceAll(RegExp(r'\s+'), '');
+      final item = itemById(c.itemId) ?? (c.itemName.trim().isEmpty ? null : items.where((x) => key(x.name) == key(c.itemName)).firstOrNull);
+      if (item == null) {
+        problems.add("${m.name}: 재료변경 품목 '${c.itemName.isEmpty ? c.itemId : c.itemName}'을(를) 찾지 못했어요");
+        continue;
+      }
+      if (c.delta < 0 && !need.containsKey(item.id)) continue; // 레시피에 없는 재료를 빼 달라고 하면 그냥 둠
+      final unit = c.unit.isEmpty ? (units[item.id] ?? item.unit) : c.unit;
+      final q = toStockUnit(item, c.delta.abs(), unit);
+      if (q == null) {
+        problems.add('${item.name}: $unit → ${item.unit} 환산 불가');
+        continue;
+      }
+      final v = (need[item.id] ?? 0) + (c.delta < 0 ? -q : q);
+      need[item.id] = v < 1e-9 ? 0 : v;
+      notes.add(c.delta < 0 && v < 1e-9 ? '${item.name} 빼기' : '${item.name} ${c.delta > 0 ? '+' : '−'}${fmt(c.delta.abs())}$unit');
+    }
+    if (changes.isNotEmpty) need.removeWhere((_, v) => v <= 0); // 뺀 재료는 이력에 −0으로 안 남게
+    return (need: need, note: notes.join(', '));
+  }
+
   /// 주문 1건: 메뉴 레시피 × 수량 (+ 배달 용기) 만큼 재고 차감. 재고가 모자라면 차감하지 않고 '재고부족'
   Future<void> _processOrder(StoreRepository repo, PosOrder o) async {
     if (_repo != repo) return; // 로그아웃·계정 변경
-    final lines = <(SaleMenu, int)>[];
+    final lines = <(SaleMenu, int, List<PosIngredientChange>)>[];
     final problems = <String>[];
     for (final l in o.lines) {
       if (l.qty <= 0) continue;
@@ -374,23 +421,14 @@ class AppState extends ChangeNotifier {
         problems.add("메뉴 '${l.menuName}'을(를) 찾지 못했어요");
         continue;
       }
-      lines.add((menu, l.qty));
+      lines.add((menu, l.qty, l.changes));
     }
     final need = <String, double>{};
-    for (final (m, n) in lines) {
-      for (final r in m.recipe) {
-        final item = itemById(r.itemId);
-        if (item == null) {
-          problems.add('${m.name}: 레시피 품목이 없어요');
-          continue;
-        }
-        final q = toStockUnit(item, r.qty, r.unit);
-        if (q == null) {
-          problems.add('${item.name}: ${r.unit} → ${item.unit} 환산 불가');
-          continue;
-        }
-        need[item.id] = (need[item.id] ?? 0) + q * n;
-      }
+    final titles = <String>[]; // "토마토 샐러드 1 (완숙토마토 +1개, 양파 빼기)"
+    for (final (m, n, changes) in lines) {
+      final one = posLineNeed(m, changes, problems); // 12/13: 메뉴 1개당 (재료변경 반영)
+      one.need.forEach((k, v) => need[k] = (need[k] ?? 0) + v * n);
+      titles.add('${m.name} $n${one.note.isEmpty ? '' : ' (${one.note})'}');
     }
     final menuCount = lines.fold<int>(0, (a, e) => a + e.$2);
     if (o.channel == '배달' && deliveryPackItemId.isNotEmpty && itemById(deliveryPackItemId) != null) {
@@ -400,7 +438,7 @@ class AppState extends ChangeNotifier {
       final it = itemById(e.key)!;
       if (it.qty + 1e-9 < e.value) problems.add('${it.name} 부족 (필요 ${fmt(e.value)}${it.unit}, 재고 ${fmt(it.qty)}${it.unit})');
     }
-    final title = lines.map((e) => '${e.$1.name} ${e.$2}').join(' · ');
+    final title = titles.join(' · ');
     if (lines.isEmpty || problems.isNotEmpty) {
       final reason = problems.isEmpty ? '주문 품목이 없어요' : problems.join(' / ');
       await repo.rejectOrder(o.id, reason);
@@ -461,7 +499,28 @@ class AppState extends ChangeNotifier {
   /// 입고 사진 모두 지우기 (데이터 초기화·시연 데이터 불러오기)
   void _clearPhotos() {
     photos = {};
-    if (!kIsWeb) PhotoStore.clearAll().catchError((_) {});
+    if (!kIsWeb) _photosCleared = PhotoStore.clearAll().catchError((_) {});
+  }
+
+  /// 마지막 사진 지우기가 끝나는 때 (시연 견본 사진은 지우기가 끝난 뒤 연결해야 함께 지워지지 않음)
+  Future<void> _photosCleared = Future.value();
+
+  /// 시연 명세서 보관함 견본 사진 (앱에 든 이미지, 거래처별 1장. 공개 저장소에 들어가므로 실제 전화번호 없음)
+  static const demoArchiveHanbit = 'assets/samples/archive_hanbit.jpg', demoArchiveDaon = 'assets/samples/archive_daon.jpg';
+
+  /// 시연 데이터의 지난 입고 기록에 명세서 보관함 견본 사진을 연결 (12/13). 파일 2장만 풀어 두므로 가볍고, 실패해도 사진만 없음
+  Future<void> _linkDemoArchive(List<IntakeRecord> recs) async {
+    try {
+      await _photosCleared;
+      final linked = await PhotoStore.linkAssets({
+        for (final r in recs) archiveSlot(r): r.supplier == '다온축산' ? demoArchiveDaon : demoArchiveHanbit,
+      });
+      if (linked.isEmpty) return;
+      photos = {...photos, ...linked};
+      notifyListeners();
+    } catch (e) {
+      debugPrint('시연 명세서 사진 연결 실패: $e');
+    }
   }
 
   /// 지금 진행 중인 입고가 있는지 (명세표를 찍었거나 인식했거나 직접 입력 중, 아직 승인 전)
@@ -638,6 +697,8 @@ class AppState extends ChangeNotifier {
     final list = expectedDeliveries;
     _save((r) => r.saveExpected(list));
     _rememberOrderQty(lines);
+    // 발주했으니 이 거래처의 재고 부족·발주일 알림은 상단 알림창에서 지움 (12/13, 일부 품목만 발주해도 지움: 남은 부족은 홈 칩·카드가 보여 줌)
+    if (sup != null) unawaited(NotifyService.clearSupplier(sup.id));
     notifyListeners();
   }
 
@@ -867,11 +928,22 @@ class AppState extends ChangeNotifier {
   /// 일별 시세 마지막 실패 사유 (성공이면 null)
   String? trendError;
 
-  /// 시세 불러오기. 3시간 안에 받아 둔 값이 있으면 다시 받지 않음 ([force]면 바로 다시)
+  /// 마지막으로 시세 흐름을 받을 때의 품목 이름들 (아직 안 받았으면 null)
+  String? _trendNames;
+
+  /// 지금 품목 이름들 (시세 흐름은 품목 이름으로 찾아 받음)
+  String get _itemNamesSig => ([for (final x in items) x.name]..sort()).join('|');
+
+  /// 시세를 다시 받을지: 직접 누름 · 처음 · 3시간 지남 · 시세 흐름을 받은 뒤 품목 이름이 바뀜.
+  /// 12/13: 빈 매장으로 켜서 시세를 받은 뒤 첫 입고로 품목을 등록하면, 3시간 동안 그 품목 시세를 안 받아서 발주 화면 ▲▼%가 안 보였음
+  @visibleForTesting
+  static bool needMarketLoad({required bool force, DateTime? triedAt, String? trendNames, required String itemNames, required DateTime now}) =>
+      force || triedAt == null || now.difference(triedAt) >= const Duration(hours: 3) || (trendNames != null && trendNames != itemNames);
+
+  /// 시세 불러오기. 3시간 안에 받아 둔 값이 있으면 다시 받지 않음 ([force]면 바로 다시, 품목이 새로 생겼으면 다시)
   Future<void> loadMarket({bool force = false}) async {
     if (marketLoading) return;
-    final tried = _marketTriedAt;
-    if (!force && tried != null && DateTime.now().difference(tried) < const Duration(hours: 3)) return;
+    if (!needMarketLoad(force: force, triedAt: _marketTriedAt, trendNames: _trendNames, itemNames: _itemNamesSig, now: DateTime.now())) return;
     _marketTriedAt = DateTime.now();
     marketLoading = true;
     notifyListeners();
@@ -897,6 +969,7 @@ class AppState extends ChangeNotifier {
 
   /// 일별 시세 흐름 불러오기 (실패해도 앱은 그대로, 받아 둔 값이 있으면 그 값)
   Future<void> _loadTrends() async {
+    _trendNames = _itemNamesSig;
     try {
       final r = await DailyPriceService.load([for (final x in items) (x.name, x.category)]);
       if (r.trends.isNotEmpty) priceTrends = r.trends;
@@ -3426,7 +3499,7 @@ class AppState extends ChangeNotifier {
       if (!seen.add('${ymd(h.time)}|${parts.first}')) continue; // 같은 주문의 다른 재료 기록은 건너뜀
       final hall = parts.first.contains('(홀)');
       for (final p in parts.skip(1)) {
-        final mm = RegExp(r'^(.+?)\s+(\d+)$').firstMatch(p.trim());
+        final mm = RegExp(r'^(.+?)\s+(\d+)(?:\s+\(.*\))?$').firstMatch(p.trim()); // 12/13: "메뉴 1 (재료변경)"도
         if (mm == null) continue;
         final n = int.parse(mm.group(2)!);
         final cur = m[mm.group(1)!] ?? (0, 0);
@@ -3435,6 +3508,29 @@ class AppState extends ChangeNotifier {
     }
     final label = today.isNotEmpty ? '오늘 (${now.month}/${now.day})' : '최근 7일';
     return (label, [for (final e in m.entries) (e.key, e.value.$1, e.value.$2)]);
+  }
+
+  /// 12/13: 고른 기간(날짜 [from] ~ [to], 끝날 포함)의 POS 주문 수 · 메뉴별 판매 (메뉴, 홀, 배달) — 통계 기록 판매·입고 탭
+  /// 재고이력 사유 'POS 주문 #번호 (홀|배달) · 메뉴 2 · 메뉴 1 (재료변경)'에서 셈 (주문마다 한 번)
+  ({int orders, List<(String, int, int)> rows}) posSalesBetween(DateTime from, DateTime to) {
+    final a = DateTime(from.year, from.month, from.day);
+    final b = DateTime(to.year, to.month, to.day + 1);
+    final seen = <String>{};
+    final m = <String, (int, int)>{};
+    for (final h in history) {
+      if (h.kind != '판매' || !h.reason.startsWith('POS 주문 #') || h.time.isBefore(a) || !h.time.isBefore(b)) continue;
+      final parts = h.reason.split(' · ');
+      if (!seen.add('${ymd(h.time)}|${parts.first}')) continue; // 같은 주문의 다른 재료 기록은 건너뜀
+      final hall = parts.first.contains('(홀)');
+      for (final p in parts.skip(1)) {
+        final mm = RegExp(r'^(.+?)\s+(\d+)(?:\s+\(.*\))?$').firstMatch(p.trim());
+        if (mm == null) continue;
+        final n = int.parse(mm.group(2)!);
+        final cur = m[mm.group(1)!] ?? (0, 0);
+        m[mm.group(1)!] = hall ? (cur.$1 + n, cur.$2) : (cur.$1, cur.$2 + n);
+      }
+    }
+    return (orders: seen.length, rows: [for (final e in m.entries) (e.key, e.value.$1, e.value.$2)]);
   }
 
   /// AI 답의 숫자가 모두 근거 데이터에 있는지 (순위 1~5는 허용)
@@ -3988,7 +4084,7 @@ class AppState extends ChangeNotifier {
       final parts = h.reason.split(' · ');
       if (!seen.add(parts.first)) continue; // 같은 주문의 다른 재료 기록은 건너뜀
       for (final p in parts.skip(1)) {
-        final mm = RegExp(r'^(.+?)\s+(\d+)$').firstMatch(p.trim());
+        final mm = RegExp(r'^(.+?)\s+(\d+)(?:\s+\(.*\))?$').firstMatch(p.trim()); // 12/13: "메뉴 1 (재료변경)"도
         if (mm == null) continue;
         m[mm.group(1)!] = (m[mm.group(1)!] ?? 0) + int.parse(mm.group(2)!);
       }
@@ -4105,6 +4201,8 @@ class AppState extends ChangeNotifier {
     );
     history.addAll(rec.history);
     intakes.addAll(rec.intakes);
+    // 명세서 보관함: 지난 입고마다 거래처 견본 명세서 사진 (12/13, 시연 중 화면 흐름에는 영향 없음)
+    if (!kIsWeb) unawaited(_linkDemoArchive([...rec.intakes]));
     // 발주 화면 '평소 발주량': 지난 입고 수량으로 채움 (비어 있으면 안전재고 2배로만 나옴)
     orderQtyLog = {
       for (final e in rec.orderQtyLog.entries) e.key: [...e.value],

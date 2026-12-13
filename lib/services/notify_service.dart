@@ -138,6 +138,25 @@ class NotifyService {
     }
   }
 
+  /// 이 알림이 [supplierId] 거래처의 재고 부족·정기 발주일 알림인지 (알림에 담긴 발주 화면 정보로 판단)
+  @visibleForTesting
+  static bool isSupplierNotice(String? payload, String supplierId) =>
+      supplierId.isNotEmpty && parsePayload(payload)?.supplierId == supplierId;
+
+  /// 발주를 기록했을 때 (12/13): 그 거래처의 재고 부족 알림과 정기 발주일 알림을 상단 알림창에서 지움. 다른 거래처 알림은 그대로.
+  /// 알림 번호가 아니라 알림에 담긴 거래처로 찾으므로, 앱을 다시 켠 뒤에도 남아 있던 알림까지 지움
+  static Future<void> clearSupplier(String supplierId) async {
+    if (!_ready || supplierId.isEmpty) return;
+    try {
+      for (final n in await _plugin.getActiveNotifications()) {
+        final id = n.id;
+        if (id != null && isSupplierNotice(n.payload, supplierId)) await _plugin.cancel(id: id, tag: n.tag);
+      }
+    } catch (e) {
+      debugPrint('알림 지우기 실패: $e');
+    }
+  }
+
   // ---------------- 정기 발주일 알림 ----------------
   static NotificationDetails get _orderDayDetails => const NotificationDetails(
         android: AndroidNotificationDetails(

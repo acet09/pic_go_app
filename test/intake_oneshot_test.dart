@@ -243,6 +243,18 @@ void main() {
       }
     }
 
+    /// 12/13: ✕ 대신 받은 양을 0으로 → [−] 자리 휴지통('빼기')
+    Future<void> removeRow(WidgetTester tester, Finder stepper) async {
+      await tester.tap(find.descendant(of: stepper, matching: find.byType(Text)));
+      await frames(tester);
+      await tester.enterText(find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField)), '0');
+      await tester.tap(inDialog('확인'));
+      await frames(tester);
+      expect(find.descendant(of: stepper, matching: find.byTooltip('줄이기')), findsNothing);
+      await tester.tap(find.descendant(of: stepper, matching: find.byTooltip('빼기')));
+      await frames(tester);
+    }
+
     Future<AppState> openShell(WidgetTester tester) async {
       tester.view.physicalSize = const Size(1080, 3000);
       tester.view.devicePixelRatio = 2.0;
@@ -478,13 +490,12 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
     });
 
-    testWidgets('✕ 빼기: 아래로 빠지고 [되돌리기], 뺀 새 품목은 확정 때 등록도 취소', (tester) async {
+    testWidgets('빼기(0에서 휴지통): 아래로 빠지고 [되돌리기], 뺀 새 품목은 확정 때 등록도 취소', (tester) async {
       final s = await openShell(tester);
       await s.startIntakeFromOcr(invoice(vegetables()));
       await frames(tester);
       expect(find.text('새로 등록: 거래처 한빛식자재, 품목 2개'), findsOneWidget);
-      await tester.tap(find.byTooltip('빼기').last); // 감자
-      await frames(tester);
+      await removeRow(tester, find.byType(AmountStepper).last); // 감자
       expect(find.text('감자 · 제외'), findsOneWidget);
       expect(find.text('새로 등록: 거래처 한빛식자재, 품목 1개'), findsOneWidget);
       await tester.tap(find.text('되돌리기'));
@@ -492,8 +503,7 @@ void main() {
       expect(find.text('감자 · 제외'), findsNothing);
       expect(find.text('새로 등록: 거래처 한빛식자재, 품목 2개'), findsOneWidget);
 
-      await tester.tap(find.byTooltip('빼기').last);
-      await frames(tester);
+      await removeRow(tester, find.byType(AmountStepper).last);
       expect(find.text('재고에 넣을 품목 1개'), findsOneWidget);
       await tester.ensureVisible(find.text('입고 확정'));
       await tester.tap(find.text('입고 확정'));

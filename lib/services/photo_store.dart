@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -128,6 +129,31 @@ class PhotoStore {
       } catch (_) {}
     }
     return path;
+  }
+
+  /// 시연 데이터의 명세서 보관함 견본 사진 (12/13): 앱에 든 이미지([slotToAsset]의 값)를 앱 폴더에 한 번씩만 풀어 두고
+  /// 여러 칸이 같은 파일을 가리키게 기록. 돌려주는 값: 칸 → 파일 경로. (지울 때는 [clearAll]이 한꺼번에 지움)
+  static Future<Map<String, String>> linkAssets(Map<String, String> slotToAsset) async {
+    if (slotToAsset.isEmpty) return const {};
+    final docs = await getApplicationDocumentsDirectory();
+    final dir = Directory('${docs.path}/intake_photos');
+    await dir.create(recursive: true);
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final files = <String, String>{};
+    for (final asset in slotToAsset.values.toSet()) {
+      final data = await rootBundle.load(asset);
+      final path = '${dir.path}/demo_${asset.split('/').last.split('.').first}_$stamp.jpg';
+      await File(path).writeAsBytes(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes));
+      files[asset] = path;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    final result = <String, String>{};
+    for (final e in slotToAsset.entries) {
+      final path = files[e.value]!;
+      await prefs.setString('$_keyPrefix${e.key}', path);
+      result[e.key] = path;
+    }
+    return result;
   }
 
   /// 저장된 사진 경로 불러오기 (파일이 지워졌으면 빼고)

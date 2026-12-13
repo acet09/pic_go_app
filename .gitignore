@@ -46,3 +46,7 @@ app.*.map.json
 
 # Claude Code personal settings (each PC)
 .claude/settings.local.json
+
+# 제미나이 팀원 키 (12/13): 키를 넣는 파일과 그 파일을 쓰는 실행 설정은 올리지 않음
+gemini_key.json
+/.run/

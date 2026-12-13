@@ -160,7 +160,7 @@ void main() {
       expect(find.text('도매 시세 (참고)'), findsNothing);
     });
 
-    testWidgets('발주 화면: 시세 카드 대신 품목 이름 옆 글자 (12/12 밤 · 일별 시세가 없으면 도매 시세 1주 전 대비)', (tester) async {
+    testWidgets('발주 화면: 시세 카드도 품목 이름 옆 글자도 없음 (12/13 사용자 요청으로 ▲▼% 뺌)', (tester) async {
       final s = demoWithMarket();
       await pump(tester, s, const RestockScreen());
       expect(find.text('긴급 발주'), findsOneWidget);
@@ -170,9 +170,9 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('group-농산물'))); // 체크된 품목이 없으면 접혀 있음
         await tester.pump();
       }
-      // 토마토 −9% · 양파 +4% · 마늘 +1% · 양배추 −5%
+      // 예전에 보이던 토마토 −9% · 양파 +4% · 마늘 +1% · 양배추 −5%
       for (final t in ['▼9%', '▲4%', '▲1%', '▼5%']) {
-        expect(find.text(t), findsOneWidget, reason: t);
+        expect(find.text(t), findsNothing, reason: t);
       }
       expect(find.textContaining('한국농수산식품유통공사'), findsNothing); // 출처 줄은 도매 시세 화면에만
       expectNoAdvice();
@@ -187,7 +187,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('발주 화면: 부족 품목이 없어도 시세는 보인다', (tester) async {
+    testWidgets('발주 화면: 시세가 있어도 품목 줄에 ▲▼% 없음 (12/13 사용자 요청으로 뺌)', (tester) async {
       final s = demoWithMarket();
       for (final x in s.items) {
         x.qty = x.safe * 3;
@@ -198,7 +198,9 @@ void main() {
       expect(find.textContaining('모자란 품목은 없어요'), findsNothing); // 12/12 밤: 설명 글 없음
       await tester.tap(find.byKey(const ValueKey('group-농산물'))); // 부족 품목이 없으면 접혀 있음
       await tester.pump();
-      expect(find.text('▲4%'), findsOneWidget); // 양파
+      expect(find.text('양파'), findsOneWidget);
+      expect(find.text('▲4%'), findsNothing); // 양파 시세는 도매 시세 화면에서만
+      expect(find.textContaining('%'), findsNothing);
       expect(find.text('도매 시세 (참고)'), findsNothing);
     });
 

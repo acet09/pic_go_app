@@ -12,7 +12,11 @@ import '../../state/app_state.dart';
 import 'inventory_dashboard_page.dart';
 
 class InventoryDashboardScreen extends StatelessWidget {
-  const InventoryDashboardScreen({super.key, this.title = '재고 대시보드', this.extraSections = const [], this.showBack = true});
+  const InventoryDashboardScreen(
+      {super.key, this.title = '재고 대시보드', this.extraSections = const [], this.showBack = true, this.showHistory = true});
+
+  /// false면 입·출고 기록 표를 숨김 (12/13: 통계 기록은 판매·입고 탭에서 검색과 함께 보여 줌)
+  final bool showHistory;
 
   /// false면 '← 돌아가기'를 숨김 (통계 기록의 탭 안에 넣을 때: 돌아가기는 탭 위에 있음)
   final bool showBack;
@@ -38,6 +42,7 @@ class InventoryDashboardScreen extends StatelessWidget {
       title: title,
       // 현재 재고는 재고 탭 '재고 목록'으로 옮김 → 여기서는 그래프·입출고 기록·통계만
       showStock: false,
+      showHistory: showHistory,
       extraSections: extraSections,
       onBack: showBack ? () => Navigator.pop(context) : null,
       history: [

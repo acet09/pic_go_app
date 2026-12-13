@@ -1,7 +1,10 @@
 // 명세서 보관함 (12/12) 자동 테스트
 // 입고 확정하면 입고 기록에 품목·수량·금액 + 명세서 사진 칸이 남고, 입고 탭 첫 화면 [지난 명세서] · 거래처 수정 [이 거래처 명세서]에서 봄
 // 실행: flutter test test/invoice_archive_test.dart
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -11,6 +14,7 @@ import 'package:app_picgo/screens/invoice_archive_screen.dart';
 import 'package:app_picgo/screens/settings_screen.dart';
 import 'package:app_picgo/services/auth_service.dart';
 import 'package:app_picgo/services/invoice_ocr.dart';
+import 'package:app_picgo/services/photo_store.dart';
 import 'package:app_picgo/state/app_state.dart';
 
 const store = '픽고 샐러드키친';
@@ -124,6 +128,50 @@ void main() {
       await frames(tester);
       expect(find.text('12/11 · 품목 3개 · 43,000원'), findsOneWidget);
       await tester.pump(const Duration(seconds: 5));
+    });
+  });
+
+  group('시연 데이터 명세서 보관함 견본 사진 (12/13)', () {
+    late Directory docs;
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    setUp(() {
+      docs = Directory.systemTemp.createTempSync('picgo_docs_');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (_) async => docs.path);
+    });
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+      docs.deleteSync(recursive: true);
+    });
+
+    test('견본 이미지는 거래처별로 한 번씩만 풀고, 여러 칸이 같은 파일을 가리킴', () async {
+      final linked = await PhotoStore.linkAssets({
+        'archive_1': AppState.demoArchiveHanbit,
+        'archive_2': AppState.demoArchiveHanbit,
+        'archive_3': AppState.demoArchiveDaon,
+      });
+      expect(linked.length, 3);
+      expect(linked['archive_1'], linked['archive_2']);
+      expect(linked['archive_3'], isNot(linked['archive_1']));
+      expect(linked.values.toSet().every((f) => File(f).lengthSync() > 10000), isTrue);
+      expect(await PhotoStore.loadAll(), linked); // 앱을 다시 켜도 남음
+      await PhotoStore.clearAll();
+      expect(linked.values.any((f) => File(f).existsSync()), isFalse); // 데이터 초기화 때 함께 지워짐
+    });
+
+    test('시연 데이터를 불러오면 지난 입고마다 그 거래처 견본 사진', () async {
+      final s = AppState()
+        ..loadDemo()
+        ..setMarketRows([]);
+      for (var i = 0; i < 100 && s.photos.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(s.intakes, isNotEmpty);
+      final han = s.intakes.firstWhere((r) => r.supplier == '한빛식자재');
+      final dao = s.intakes.firstWhere((r) => r.supplier == '다온축산');
+      expect(s.archivePhoto(han), contains('demo_archive_hanbit_'));
+      expect(s.archivePhoto(dao), contains('demo_archive_daon_'));
+      expect(s.intakes.every((r) => s.archivePhoto(r) != null), isTrue);
+      expect(s.photos['invoice'], isNull); // 지금 진행 중인 입고 사진은 없음 (입고 화면은 그대로)
     });
   });
 }

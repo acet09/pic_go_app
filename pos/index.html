@@ -42,6 +42,30 @@
   .b-fail { background:var(--redBg); color:var(--red); }
   .err { color:var(--red); font-size:13px; font-weight:700; min-height:18px; margin:4px 0 8px; }
   .hint { font-size:12px; color:var(--muted); margin-top:8px; }
+  /* 12/13: 재료 조절 창 · 담은 메뉴 목록 */
+  .lines { list-style:none; margin:0 0 12px; padding:0; }
+  .lines li { display:flex; align-items:center; gap:10px; padding:8px 0; border-top:1px solid #EEF2F8; font-size:15px; font-weight:700; }
+  .lines li:first-child { border-top:0; }
+  .lines .body { flex:1; }
+  .lines small { display:block; font-size:12px; font-weight:700; color:var(--muted); margin-top:2px; }
+  .lines small.chg { color:var(--red); }
+  .lines .x { border:0; background:none; color:var(--muted); font-size:20px; line-height:1; padding:4px 8px; }
+  .sheet-bg { position:fixed; inset:0; background:rgba(22,38,60,.45); display:flex; align-items:flex-end; justify-content:center; z-index:10; }
+  .sheet { background:#fff; width:100%; max-width:480px; max-height:90vh; overflow:auto; border-radius:18px 18px 0 0; padding:18px 16px 16px; }
+  @media (min-width:600px) { .sheet-bg { align-items:center; } .sheet { border-radius:18px; } }
+  .sheet-h { display:flex; justify-content:space-between; align-items:center; font-size:19px; }
+  .sheet .hint { margin:4px 0 8px; }
+  .ing { display:flex; align-items:center; gap:10px; padding:9px 0; border-top:1px solid #EEF2F8; }
+  .ing .n { flex:1; font-size:15px; font-weight:700; }
+  .ing .tag { display:block; font-size:12px; font-weight:800; margin-top:2px; color:var(--muted); }
+  .ing .tag.up { color:var(--red); }
+  .ing .tag.down { color:var(--warn); }
+  .ing .tag.off { color:var(--muted); text-decoration:line-through; }
+  .ing.qty { border-top:1.5px solid var(--border); margin-bottom:12px; }
+  .sp { display:flex; align-items:center; border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+  .sp button { width:40px; height:40px; border:0; background:#fff; font-size:20px; font-weight:800; color:var(--blue); }
+  .sp button:disabled { color:#C5CEDB; cursor:default; }
+  .sp .v, .sp input { width:68px; height:40px; line-height:40px; margin:0; padding:0; border:0; border-left:1px solid var(--border); border-right:1px solid var(--border); border-radius:0; text-align:center; font-size:15px; font-weight:800; color:var(--ink); }
   .hidden { display:none; }
 </style>
 </head>
@@ -73,12 +97,13 @@
     </div>
 
     <div class="card">
-      <p class="label">② 메뉴 (누를 때마다 1개씩 담겨요)</p>
+      <p class="label">② 메뉴 (누르면 재료·수량을 고르고 담아요)</p>
       <div class="menus" id="menus"><span class="hint">메뉴를 불러오는 중…</span></div>
     </div>
 
     <div class="card">
       <div class="cart"><span id="cartText" class="empty">담은 메뉴가 없어요</span><button class="link" id="clear">비우기</button></div>
+      <ul class="lines" id="cartLines"></ul>
       <div class="err" id="sendErr"></div>
       <button class="btn" id="send" disabled>주문 보내기</button>
     </div>
@@ -89,6 +114,17 @@
       <p class="hint">'접수'는 앱이 아직 받지 않은 주문이에요. 앱이 켜져 있으면 1~2초 안에 '처리됨'으로 바뀌어요.</p>
     </div>
   </section>
+</div>
+
+<!-- 12/13: 재료 조절 창 (메뉴를 누르면 열림). 손님 요청대로 재료를 늘리거나 빼고 수량을 골라 담음 -->
+<div class="sheet-bg hidden" id="sheetBg">
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+    <div class="sheet-h"><b id="sheetTitle"></b><button class="link" id="sheetClose">닫기</button></div>
+    <p class="hint">손님 요청대로 재료를 늘리거나 빼요. 그대로 [담기]를 누르면 레시피대로예요.</p>
+    <div id="ings"></div>
+    <div class="ing qty"><span class="n">수량</span><div class="sp"><button id="qtyMinus" aria-label="수량 줄이기">−</button><input id="qty" inputmode="numeric" value="1" aria-label="수량"><button id="qtyPlus" aria-label="수량 늘리기">+</button></div></div>
+    <button class="btn" id="addBtn">담기</button>
+  </div>
 </div>
 
 <script>
@@ -120,8 +156,13 @@
 
   const $ = (id) => document.getElementById(id);
   let channel = "홀";
-  let menus = [];          // [{id, name}]
-  const cart = new Map();  // 메뉴ID → 수량
+  let menus = [];          // [{id, name, recipe:[{itemId, qty, unit}]}]
+  let items = {};          // 품목ID → {name, unit} (재료 이름 보여 주기)
+  const cart = new Map();  // 줄 키(메뉴ID + 재료변경) → {menuId, name, qty, changes}
+  let sheet = null;        // 열려 있는 재료 조절 창 {menu, rows:[{itemId, unit, base, cur, step}], qty}
+  const round = (v) => Math.round(v * 1000) / 1000;
+  const num = (v) => round(v).toLocaleString("ko-KR");
+  const itemName = (id) => (items[id] && items[id].name) || id;
   let unsub = [];
 
   // ---------- 로그인 (앱과 같은 방식: 아이디면 usernames/{아이디}의 이메일로) ----------
@@ -154,6 +195,7 @@
     window.__posReady = true;
     $("boot").classList.add("hidden");
     unsub.forEach((u) => u()); unsub = [];
+    closeSheet();
     $("loginView").classList.toggle("hidden", !!user);
     $("posView").classList.toggle("hidden", !user);
     $("who").classList.toggle("hidden", !user);
@@ -165,10 +207,27 @@
   // ---------- 매장 메뉴 · 최근 주문 (실시간) ----------
   function start(uid) {
     unsub.push(onSnapshot(collection(db, "users", uid, "메뉴"), (q) => {
-      menus = q.docs.map((d) => ({ id: d.id, name: d.data()["메뉴명"] || d.id })).sort((a, b) => a.id.localeCompare(b.id, "ko", { numeric: true }));
-      for (const id of [...cart.keys()]) if (!menus.some((m) => m.id === id)) cart.delete(id);
+      menus = q.docs.map((d) => {
+        const x = d.data();
+        const recipe = (Array.isArray(x["레시피"]) ? x["레시피"] : [])
+          .map((r) => ({ itemId: String(r["품목ID"] || ""), qty: Number(r["사용량"]) || 0, unit: r["단위"] || "개" }))
+          .filter((r) => r.itemId);
+        return { id: d.id, name: x["메뉴명"] || d.id, recipe };
+      }).sort((a, b) => a.id.localeCompare(b.id, "ko", { numeric: true }));
+      for (const [k, l] of [...cart]) {
+        const m = menus.find((m) => m.id === l.menuId);
+        if (m) l.name = m.name; else cart.delete(k);
+      }
       renderMenus(); renderCart();
     }, (e) => { $("menus").innerHTML = '<span class="err">메뉴를 불러오지 못했어요. (' + e.code + ')</span>'; }));
+
+    // 재료 이름·단위 (못 불러오면 품목ID로 보여 줌)
+    unsub.push(onSnapshot(collection(db, "users", uid, "품목"), (q) => {
+      items = {};
+      for (const d of q.docs) { const x = d.data(); items[x["품목ID"] || d.id] = { name: x["품목명"] || d.id, unit: x["기본단위"] || "" }; }
+      if (sheet) renderSheet();
+      renderCart();
+    }, () => {}));
 
     const recent = query(collection(db, "users", uid, "주문"), orderBy("주문일시", "desc"), limit(8));
     unsub.push(onSnapshot(recent, (q) => renderOrders(q.docs.map((d) => d.data()))));
@@ -184,23 +243,51 @@
       const b = document.createElement("button");
       b.className = "menu";
       b.textContent = m.name;
-      const n = cart.get(m.id) || 0;
+      const n = [...cart.values()].filter((l) => l.menuId === m.id).reduce((a, l) => a + l.qty, 0);
       if (n) { const c = document.createElement("span"); c.className = "cnt"; c.textContent = n; b.appendChild(c); }
-      b.onclick = () => { cart.set(m.id, (cart.get(m.id) || 0) + 1); renderMenus(); renderCart(); };
+      b.onclick = () => openSheet(m);
       box.appendChild(b);
     }
   }
 
+  // 앱으로 보내는 '품목' 줄. 재료를 바꾼 줄만 '재료변경'을 붙임 (앱이 메뉴 1개마다 레시피 양 + 증감만큼 재고를 뺌)
   function cartLines() {
-    return menus.filter((m) => cart.get(m.id)).map((m) => ({ "메뉴ID": m.id, "메뉴명": m.name, "수량": cart.get(m.id) }));
+    return [...cart.values()].map((l) => {
+      const x = { "메뉴ID": l.menuId, "메뉴명": l.name, "수량": l.qty };
+      if (l.changes.length) x["재료변경"] = l.changes;
+      return x;
+    });
+  }
+
+  // "완숙토마토 +1개 · 양파 빼기" (레시피 양보다 많이 빼면 빼기)
+  function noteOf(menuId, changes) {
+    const m = menus.find((x) => x.id === menuId);
+    return (changes || []).map((c) => {
+      const base = m ? m.recipe.filter((r) => r.itemId === c["품목ID"]).reduce((a, r) => a + r.qty, 0) : 0;
+      const d = Number(c["증감"]) || 0;
+      const name = c["품목명"] || itemName(c["품목ID"]);
+      return d < 0 && base + d <= 0 ? name + " 빼기" : name + " " + (d > 0 ? "+" : "−") + num(Math.abs(d)) + (c["단위"] || "");
+    }).join(" · ");
   }
 
   function renderCart() {
-    const lines = cartLines();
     const t = $("cartText");
-    t.className = lines.length ? "" : "empty";
-    t.textContent = lines.length ? lines.map((l) => l["메뉴명"] + " " + l["수량"]).join(" · ") + "  (" + channel + ")" : "담은 메뉴가 없어요";
-    $("send").disabled = !lines.length;
+    const ul = $("cartLines");
+    t.className = cart.size ? "" : "empty";
+    t.textContent = cart.size ? "담은 메뉴 (" + channel + ")" : "담은 메뉴가 없어요";
+    ul.innerHTML = "";
+    for (const [k, l] of cart) {
+      const li = document.createElement("li");
+      li.innerHTML = '<div class="body"><span class="t"></span><small></small></div><button class="x" aria-label="이 줄 빼기">×</button>';
+      li.querySelector(".t").textContent = l.name + " " + l.qty;
+      const note = noteOf(l.menuId, l.changes);
+      const sm = li.querySelector("small");
+      sm.textContent = note || "기본";
+      if (note) sm.className = "chg";
+      li.querySelector(".x").onclick = () => { cart.delete(k); renderMenus(); renderCart(); };
+      ul.appendChild(li);
+    }
+    $("send").disabled = !cart.size;
   }
 
   $("clear").onclick = () => { cart.clear(); renderMenus(); renderCart(); };
@@ -211,6 +298,74 @@
       renderCart();
     };
   }
+
+  // ---------- 12/13: 재료 조절 창 (개는 1개씩, g·ml는 레시피 양만큼 늘고 줄어요. 0이면 빼기) ----------
+  const clampQty = (v) => Math.max(1, Math.min(99, Math.floor(Number(v)) || 1));
+
+  function openSheet(m) {
+    sheet = {
+      menu: m,
+      qty: 1,
+      rows: m.recipe.map((r) => ({
+        itemId: r.itemId, unit: r.unit, base: r.qty, cur: r.qty,
+        step: r.unit === "개" ? (r.qty > 0 && r.qty < 1 ? r.qty : 1) : (r.qty > 0 ? r.qty : 1),
+      })),
+    };
+    renderSheet();
+    $("sheetBg").classList.remove("hidden");
+    $("addBtn").focus();
+  }
+
+  function closeSheet() {
+    sheet = null;
+    $("sheetBg").classList.add("hidden");
+  }
+
+  function renderSheet() {
+    const s = sheet;
+    $("sheetTitle").textContent = s.menu.name;
+    const box = $("ings");
+    box.innerHTML = s.rows.length ? "" : '<p class="hint">이 메뉴는 레시피가 없어서 재료를 고를 수 없어요. 수량만 골라 담아 주세요.</p>';
+    for (const r of s.rows) {
+      const d = round(r.cur - r.base);
+      const row = document.createElement("div");
+      row.className = "ing";
+      row.innerHTML = '<span class="n"><span class="nm"></span><span class="tag"></span></span><div class="sp"><button aria-label="줄이기">−</button><span class="v"></span><button aria-label="늘리기">+</button></div>';
+      row.querySelector(".nm").textContent = itemName(r.itemId);
+      const tag = row.querySelector(".tag");
+      tag.textContent = d === 0 ? "기본" : r.cur <= 0 ? "빼기" : (d > 0 ? "+" : "−") + num(Math.abs(d)) + r.unit;
+      if (d !== 0) tag.classList.add(r.cur <= 0 ? "off" : d > 0 ? "up" : "down");
+      row.querySelector(".v").textContent = num(r.cur) + r.unit;
+      const [minus, plus] = row.querySelectorAll("button");
+      minus.disabled = r.cur <= 0;
+      plus.disabled = r.cur >= round(r.base + r.step * 10);
+      minus.onclick = () => { r.cur = Math.max(0, round(r.cur - r.step)); renderSheet(); };
+      plus.onclick = () => { r.cur = round(r.cur + r.step); renderSheet(); };
+      box.appendChild(row);
+    }
+    $("qty").value = s.qty;
+  }
+
+  $("qtyMinus").onclick = () => { sheet.qty = clampQty(clampQty($("qty").value) - 1); $("qty").value = sheet.qty; };
+  $("qtyPlus").onclick = () => { sheet.qty = clampQty(clampQty($("qty").value) + 1); $("qty").value = sheet.qty; };
+  $("qty").onchange = () => { sheet.qty = clampQty($("qty").value); $("qty").value = sheet.qty; };
+  $("sheetClose").onclick = closeSheet;
+  $("sheetBg").onclick = (e) => { if (e.target === $("sheetBg")) closeSheet(); };
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && sheet) closeSheet(); });
+
+  $("addBtn").onclick = () => {
+    const qty = clampQty($("qty").value);
+    const changes = sheet.rows
+      .filter((r) => round(r.cur - r.base) !== 0)
+      .map((r) => ({ "품목ID": r.itemId, "품목명": itemName(r.itemId), "증감": round(r.cur - r.base), "단위": r.unit }));
+    // 메뉴와 재료변경이 같으면 한 줄로 합침 (바꾼 것과 기본은 다른 줄)
+    const key = sheet.menu.id + "|" + changes.map((c) => c["품목ID"] + ":" + c["증감"]).join(",");
+    const l = cart.get(key);
+    if (l) l.qty += qty;
+    else cart.set(key, { menuId: sheet.menu.id, name: sheet.menu.name, qty, changes });
+    closeSheet();
+    renderMenus(); renderCart();
+  };
 
   // ---------- 주문 보내기: users/{uid}/주문 에 '접수'로 저장 → 앱이 받아서 처리 ----------
   async function send(uid) {
@@ -245,7 +400,10 @@
       const li = document.createElement("li");
       const st = o["상태"] || "접수";
       const cls = st === "처리됨" ? "b-done" : st === "접수" ? "b-wait" : "b-fail";
-      const items = (o["품목"] || []).map((l) => l["메뉴명"] + " " + l["수량"]).join(" · ");
+      const items = (o["품목"] || []).map((l) => {
+        const note = noteOf(l["메뉴ID"], l["재료변경"]);
+        return l["메뉴명"] + " " + l["수량"] + (note ? " (" + note + ")" : "");
+      }).join(" · ");
       const memo = st === "처리됨" ? (o["차감내역"] || []).join(", ") : (o["메모"] || "");
       li.innerHTML = '<span class="no"></span><div class="body"><div class="t"></div><div class="memo"></div></div><span class="badge ' + cls + '"></span>';
       li.querySelector(".no").textContent = "#" + (o["주문번호"] || "");

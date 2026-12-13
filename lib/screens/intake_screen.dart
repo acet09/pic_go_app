@@ -872,7 +872,7 @@ class _OneShotIntakeState extends State<_OneShotIntake> {
       const _SupplierCard(),
       const SizedBox(height: 10),
       AppCard(
-        padding: const EdgeInsets.fromLTRB(16, 13, 6, 6),
+        padding: const EdgeInsets.fromLTRB(16, 13, 12, 6),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           _CardLabel(linked.isEmpty ? '재고에 넣을 품목 없음' : '재고에 넣을 품목 ${linked.length}개'),
           const SizedBox(height: 4),
@@ -882,7 +882,7 @@ class _OneShotIntakeState extends State<_OneShotIntake> {
               child: SubText('재고에 넣을 품목이 없어요. 뺀 품목을 되돌리거나 [품목 추가]를 눌러 주세요.'),
             ),
           for (final (n, (i, l)) in linked.indexed) _ReceivedRow(index: i, line: l, first: n == 0),
-          // ✕로 뺀 품목: 목록 아래에 모아서 [되돌리기]
+          // 뺀 품목(받은 양 0에서 휴지통): 목록 아래에 모아서 [되돌리기]
           if (excluded.isNotEmpty)
             Container(
               decoration: const BoxDecoration(border: Border(top: BorderSide(color: AppColors.divider))),
@@ -1083,7 +1083,7 @@ String? _lineName(AppState s, ReceiptLine l) {
 }
 
 /// 재고에 넣을 품목 한 줄 (12/12: 초기 등록 [명세서로 한 번에 등록]과 같은 모양)
-/// 왼쪽 = 품목명 [새 품목]·[직접 추가]·[덤] / 명세서 1kg · 3팩 · 1kg 덜 옴, 오른쪽 = [−] 받은 양 [+] · 단위▾ · ✕(빼기)
+/// 왼쪽 = 품목명 [새 품목]·[직접 추가]·[덤] / 명세서 1kg · 3팩 · 1kg 덜 옴, 오른쪽 = [−] 받은 양 [+] · 단위▾ (12/13: ✕ 없앰, 받은 양 0이면 [−] 자리 휴지통으로 빼기)
 /// 받은 양은 재고 단위(kg·g·개…)로 보여 줌. 품목명을 못 읽은 줄은 품목명 칸 · [못 읽음] · 빈 받은 양 · '단위'
 class _ReceivedRow extends StatelessWidget {
   const _ReceivedRow({required this.index, required this.line, required this.first});
@@ -1207,20 +1207,13 @@ class _ReceivedRow extends StatelessWidget {
             );
             if (v != null) s.setLineAmount(index, v);
           },
+          onRemove: () => s.setLineExcluded(index, true), // 0에서 휴지통 (12/13, ✕ 버튼 없앰)
         ),
         const SizedBox(width: 5),
         UnitPicker(
           unit: l.stockMode && l.showUnit.isEmpty ? '' : unit, // 못 읽은 줄은 '단위'
           options: s.lineAmountUnits(l),
           onChanged: (u) => s.setLineShowUnit(index, u),
-        ),
-        IconButton(
-          onPressed: () => s.setLineExcluded(index, true),
-          tooltip: '빼기',
-          icon: const Icon(Icons.close_rounded, size: 18, color: AppColors.navInactive),
-          visualDensity: VisualDensity.compact,
-          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-          padding: EdgeInsets.zero,
         ),
       ]),
     );

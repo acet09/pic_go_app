@@ -276,6 +276,17 @@ void main() {
       expect(find.text('품목 추가'), findsNothing); // 품목 추가 화면이 열리지 않음
     });
 
+    /// 12/13: ✕ 대신 받은 양을 0으로 → [−] 자리 휴지통('빼기')
+    Future<void> removeRow(WidgetTester tester, Finder stepper) async {
+      await tester.tap(find.descendant(of: stepper, matching: find.byType(Text)));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField)), '0');
+      await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('확인')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(of: stepper, matching: find.byTooltip('빼기')));
+      await tester.pumpAndSettle();
+    }
+
     Future<void> openResult(WidgetTester tester, AppState s, InvoiceOcrResult r) async {
       final res = s.autoRegisterInvoice(r);
       await pump(
@@ -311,9 +322,8 @@ void main() {
       expect(find.text('명세서 5kg · 2박스'), findsOneWidget);
       expect(find.text('확인이 필요해서 등록 안 한 줄 1개'), findsOneWidget);
 
-      // 잘못 읽힌 품목 지우기 (X)
-      await tester.tap(find.byTooltip('빼기').first);
-      await tester.pumpAndSettle();
+      // 잘못 읽힌 품목 지우기 (받은 양 0 → 휴지통)
+      await removeRow(tester, find.byType(AmountStepper).first);
       expect([for (final x in s.items) x.name], ['감자']);
       expect(find.text('거래처 1곳, 품목 1개를 등록했어요'), findsOneWidget);
 
@@ -606,15 +616,15 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
     });
 
-    testWidgets('자동 등록 결과: 있던 품목 X는 이번 재고에서만 빼고 품목은 그대로', (tester) async {
+    testWidgets('자동 등록 결과: 있던 품목 빼기는 이번 재고에서만 빼고 품목은 그대로', (tester) async {
       final s = demoState();
       final items = s.items.length;
       final onion = s.items.firstWhere((x) => x.name == '양파');
       final before = onion.qty;
       await openResult(tester, s, ocr([OcrItem(name: '양파', qty: 1, unit: '망', spec: '15kg')], supplier: '한빛식자재'));
       expect(find.text('있던 품목'), findsOneWidget);
-      await tester.tap(find.byTooltip('빼기'));
-      await tester.pumpAndSettle();
+      expect(find.byTooltip('빼기'), findsNothing); // 0이 아니면 휴지통 없음
+      await removeRow(tester, find.byType(AmountStepper));
       expect(find.text('재고에 넣을 품목 없음'), findsOneWidget);
       expect(s.items.length, items);
       await tester.tap(find.text('확인 완료'));

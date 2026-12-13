@@ -160,6 +160,31 @@ void main() {
     expect(NotifyService.parsePayload('다른 알림'), isNull);
   });
 
+  test('시세를 다시 받을 때: 3시간 안이라도 품목이 새로 생기면 (첫 입고 뒤 발주 화면 ▲▼%)', () {
+    final now = DateTime(2026, 12, 13, 15);
+    final recent = now.subtract(const Duration(minutes: 10));
+    bool need({bool force = false, DateTime? tried, String? names, String items = '양파|완숙토마토'}) =>
+        AppState.needMarketLoad(force: force, triedAt: tried, trendNames: names, itemNames: items, now: now);
+    expect(need(), isTrue); // 처음
+    expect(need(tried: recent, names: '양파|완숙토마토'), isFalse); // 10분 전에 같은 품목으로 받음
+    expect(need(tried: recent, names: ''), isTrue); // 빈 매장일 때 받았고 지금은 품목이 있음
+    expect(need(tried: recent, names: '양파'), isTrue); // 품목이 새로 생김
+    expect(need(tried: now.subtract(const Duration(hours: 3)), names: '양파|완숙토마토'), isTrue); // 3시간 지남
+    expect(need(force: true, tried: recent, names: '양파|완숙토마토'), isTrue); // 다시 불러오기 버튼
+    expect(need(tried: recent), isFalse); // 시세 흐름을 아직 안 받은 테스트·시연 값은 그대로 (setMarketRows)
+  });
+
+  test('발주를 기록하면 지울 알림: 그 거래처의 재고 부족·정기 발주일 알림만', () {
+    final low = NotifyService.payload('supA', ['tomato', 'basil'], urgent: true); // 재고 부족 알림
+    final day = NotifyService.payload('supA', ['onion'], planId: 'veg'); // 정기 발주일 알림 (묶음)
+    expect(NotifyService.isSupplierNotice(low, 'supA'), isTrue);
+    expect(NotifyService.isSupplierNotice(day, 'supA'), isTrue);
+    expect(NotifyService.isSupplierNotice(NotifyService.payload('supB', ['cream']), 'supA'), isFalse); // 다른 거래처는 그대로
+    expect(NotifyService.isSupplierNotice(null, 'supA'), isFalse);
+    expect(NotifyService.isSupplierNotice('다른 알림', 'supA'), isFalse);
+    expect(NotifyService.isSupplierNotice(NotifyService.payload('', ['x']), ''), isFalse); // 거래처 없는 발주는 지우지 않음
+  });
+
   test('시연 기록: 재고를 바꿔도 지난 재고가 0 아래로 내려가지 않음', () {
     final s = demoState();
     for (final h in s.history) {

@@ -5,6 +5,10 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- 정기 발주일 알림: 휴대폰을 다시 켜도 예약 알림이 남도록 (flutter_local_notifications) -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- 12/13: 발주 문자를 문자 앱을 열지 않고 앱 안에서 바로 보냄 (처음 한 번 허용 창, MainActivity의 picgo/sms) -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <!-- 문자 권한이 있어도 유심 없는 태블릿에 설치할 수 있게 (그때는 문자 앱을 염) -->
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <application
         android:label="픽고"
         android:name="${applicationName}"

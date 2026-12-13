@@ -163,18 +163,19 @@ void main() {
       ..loadDemo()
       ..setPriceTrends(fixtureTrends());
 
-    testWidgets('시세는 품목 이름 옆 글자로 (12/12 밤, 1주 전 대비) · 아래 시세 흐름 카드는 없음', (tester) async {
+    testWidgets('시세를 받아 둬도 발주 품목 줄에는 시세 글자 없음 (12/13 사용자 요청으로 ▲▼% 뺌) · 시세 흐름 카드도 없음', (tester) async {
       final s = demo();
       s.itemById('onion')!.qty = 1000; // 안전재고보다 적게
       s.itemById('tomato')!.qty = 5;
       await pump(tester, s);
-      // 이름 옆: 양파 1,320 → 1,436 (+9%) · 토마토 3,450 → 2,960 (−14%) · 마늘 9,100 → 9,170 (+1%)
-      Finder rowOf(String name) => find.ancestor(of: find.text(name), matching: find.byType(InkWell)).first;
-      expect(find.descendant(of: rowOf('양파'), matching: find.text('▲9%')), findsOneWidget);
-      expect(find.descendant(of: rowOf('완숙토마토'), matching: find.text('▼14%')), findsOneWidget);
-      expect(find.descendant(of: rowOf('마늘'), matching: find.text('▲1%')), findsOneWidget);
-      // 시세가 없는 품목(바질)은 글자 없음
-      expect(find.descendant(of: rowOf('바질'), matching: find.textContaining('%')), findsNothing);
+      expect(s.trendOf(s.itemById('onion')!), isNotNull); // 시세는 받아 둠 (도매 시세 화면용)
+      expect(find.text('양파'), findsOneWidget);
+      expect(find.text('부족'), findsWidgets); // [부족]은 그대로
+      for (final t in ['▲9%', '▼14%', '▲1%']) {
+        expect(find.text(t), findsNothing);
+      }
+      expect(find.textContaining('%'), findsNothing);
+      expect(find.byKey(const ValueKey('pct-onion')), findsNothing);
       // 12/12 밤: ▲▼ 설명 · 출처 줄 없음 (출처는 도매 시세 화면에)
       expect(find.textContaining('▲▼는'), findsNothing);
       expect(find.textContaining('한국농수산식품유통공사'), findsNothing);
@@ -188,32 +189,6 @@ void main() {
       for (final word in ['권장', '추천드', '넉넉히', '미리 주문', '오를 것', '내릴 것', '예상']) {
         expect(find.textContaining(word), findsNothing, reason: '"$word" 같은 권유·예측 문구가 있으면 안 됨');
       }
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('시세 글자 ▲9%를 누르면 도매 시세 화면 · 그 품목의 시세 흐름 그래프가 맨 위 (줄 체크는 그대로)', (tester) async {
-      final s = demo();
-      s.itemById('onion')!.qty = 1000;
-      s.itemById('tomato')!.qty = 5;
-      await pump(tester, s);
-      final onionChecked = find.byKey(const ValueKey('qty-onion'));
-      expect(onionChecked, findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('pct-onion')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 600));
-      expect(find.text('도매 시세'), findsOneWidget);
-      expect(find.text('시세 흐름 (참고)'), findsOneWidget);
-      expect(find.text('1,436원'), findsOneWidget); // 양파 시세 줄
-      // 양파가 토마토 · 마늘보다 위
-      double y(String t) => tester.getTopLeft(find.text(t).first).dy;
-      expect(y('양파'), lessThan(y('완숙토마토')));
-      expect(y('양파'), lessThan(y('마늘')));
-      expect(find.textContaining('한국농수산식품유통공사'), findsWidgets); // 출처는 여기
-      // 뒤로 가면 발주 화면 그대로 (양파 체크도 그대로)
-      tester.state<NavigatorState>(find.byType(Navigator)).pop();
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 600));
-      expect(onionChecked, findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
