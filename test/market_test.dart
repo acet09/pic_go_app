@@ -142,12 +142,13 @@ void main() {
       expect(find.text('21,540원'), findsOneWidget); // 양파
       expect(find.text(' / 15kg'), findsOneWidget);
       expect(find.text('1주 전 +4%'), findsOneWidget);
-      expect(find.text('1개월 전 +13%'), findsOneWidget);
-      expect(find.text('1년 전 +19%'), findsOneWidget);
-      expect(find.text('1개월 전 -18%'), findsOneWidget); // 토마토
-      expect(find.text('1개월 전 -29%'), findsOneWidget); // 양배추
-      expect(find.textContaining('12/1 조사 · 한국농수산식품유통공사'), findsOneWidget);
-      expect(find.textContaining('거래처 납품가와는 달라요'), findsOneWidget);
+      expect(find.text('1달 전 +13%'), findsOneWidget);
+      expect(find.textContaining('1년 전'), findsNothing); // 12/14: 어제 · 1주 전 · 1달 전만
+      expect(find.textContaining('어제 '), findsWidgets);
+      expect(find.text('1달 전 -18%'), findsOneWidget); // 토마토
+      expect(find.text('1달 전 -29%'), findsOneWidget); // 양배추
+      expect(find.textContaining('한국농수산식품유통공사'), findsNothing); // 12/14: 맨 아래 조사일·출처 문구를 뺌
+      expect(find.textContaining('거래처 납품가와는 달라요'), findsNothing);
       expectNoAdvice();
       expect(tester.takeException(), isNull);
     });

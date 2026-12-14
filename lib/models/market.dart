@@ -13,6 +13,7 @@ class MarketPrice {
     required this.unitText,
     required this.date,
     required this.price,
+    this.dayAgo,
     this.weekAgo,
     this.monthAgo,
     this.yearAgo,
@@ -29,6 +30,7 @@ class MarketPrice {
   final String unitText; // 조사 단위 ("15kg", "1포기")
   final DateTime date; // 조사일
   final double price; // 조사일 평균가격 (조사 단위 기준, 원)
+  final double? dayAgo; // 1일 전(직전 조사일) 가격
   final double? weekAgo; // 1주일 전 가격
   final double? monthAgo; // 1개월 전 가격
   final double? yearAgo; // 1년 전 가격
@@ -36,6 +38,7 @@ class MarketPrice {
   static double? _pct(double now, double? before) => before == null || before <= 0 ? null : (now - before) / before * 100;
 
   /// 1주일 전·1개월 전·1년 전과 비교한 등락률(%). 비교할 가격이 없으면 null
+  double? get dayPct => _pct(price, dayAgo);
   double? get weekPct => _pct(price, weekAgo);
   double? get monthPct => _pct(price, monthAgo);
   double? get yearPct => _pct(price, yearAgo);
@@ -84,6 +87,7 @@ List<MarketPrice> parseMarketRows(Object? json, {DateTime? now, int maxAgeDays =
       unitText: '${r['unit_sz'] ?? ''}${r['unit'] ?? ''}',
       date: date,
       price: price,
+      dayAgo: _num(r['dd1_bfr_prc']),
       weekAgo: _num(r['ww1_bfr_prc']),
       monthAgo: _num(r['mm1_bfr_prc']),
       yearAgo: _num(r['yy1_bfr_prc']),

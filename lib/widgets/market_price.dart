@@ -58,7 +58,6 @@ class _MarketPriceCardState extends State<MarketPriceCard> {
       }
       return const SizedBox.shrink();
     }
-    final latest = list.map((e) => e.$2.date).reduce((a, b) => a.isAfter(b) ? a : b);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       SectionTitle(
         '도매 시세 (참고)',
@@ -70,20 +69,14 @@ class _MarketPriceCardState extends State<MarketPriceCard> {
       AppCard(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
         child: Column(children: [
-          for (final (i, (x, m)) in list.indexed) _MarketRow(itemName: '${x.icon} ${x.name}', price: m, showDivider: i < list.length - 1),
+          for (final (i, (x, m)) in list.indexed) _MarketRow(itemName: x.name, price: m, showDivider: i < list.length - 1),
         ]),
-      ),
-      const SizedBox(height: 8),
-      SubText(
-        '${latest.month}/${latest.day} 조사 · 한국농수산식품유통공사(공공데이터포털)'
-        '${s.marketFromCache ? ' · 저장해 둔 값' : ''}\n'
-        '도매시장 가격이라 거래처 납품가와는 달라요. 오르내림을 참고하세요.',
       ),
     ]);
   }
 }
 
-/// 🧅 양파                      21,540원 / 15kg
+/// 양파                         21,540원 / 15kg
 /// 양파 상품 · 중도매
 /// [1주 전 +4%] [1개월 전 +13%] [1년 전 +19%]
 class _MarketRow extends StatelessWidget {
@@ -108,9 +101,10 @@ class _MarketRow extends StatelessWidget {
         Text('${m.label} · ${m.seName} · ${m.dateText} 조사', style: const TextStyle(fontSize: 11.5, color: AppColors.muted)),
         const SizedBox(height: 7),
         Wrap(spacing: 6, runSpacing: 6, children: [
+          // 12/14: 어제 · 1주 전 · 1달 전 대비 (1년 전은 뺌)
+          _PctChip('어제', m.dayPct),
           _PctChip('1주 전', m.weekPct),
-          _PctChip('1개월 전', m.monthPct),
-          _PctChip('1년 전', m.yearPct),
+          _PctChip('1달 전', m.monthPct),
         ]),
       ]),
     );
